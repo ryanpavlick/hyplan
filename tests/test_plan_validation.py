@@ -146,6 +146,15 @@ class TestTerrain:
             lambda lat, lon: np.where(lon > -119.3, -9999.0, 0.0), nodata=-9999.0)
         assert _codes(validate_flight_plan(plan, b200, dem_file=dem)) == ["terrain_not_checked"]
 
+    def test_no_tiles_anywhere_is_reported(self, plan, b200, monkeypatch):
+        """Copernicus has no tiles over open ocean."""
+        def no_tiles(lats, lons):
+            raise FileNotFoundError("No DEM tiles available for the specified area.")
+        monkeypatch.setattr("hyplan.terrain.generate_demfile", no_tiles)
+        [issue] = validate_flight_plan(plan, b200, check_terrain=True)
+        assert issue.code == "terrain_not_checked"
+        assert "flight_line" in set(plan.loc[issue.segments, "segment_type"])
+
     def test_check_terrain_downloads_dem(self, plan, b200, tmp_path, monkeypatch):
         dem = _write_dem(tmp_path / "flat.tif", lambda lat, lon: 0.0)
         calls = []

@@ -159,10 +159,16 @@ def _terrain_issues(
             samples.append((label, lats[keep], lons[keep], alts_m[keep]))
 
     low: list[tuple[float, Any]] = []
-    if samples:
-        if dem_file is None:
+    if samples and dem_file is None:
+        try:
             dem_file = generate_demfile(
                 np.concatenate([s[1] for s in samples]), np.concatenate([s[2] for s in samples]))
+        except FileNotFoundError:
+            # No tiles exist for the whole area, as over open ocean.
+            unchecked += [s[0] for s in samples]
+            samples = []
+    if samples:
+        assert dem_file is not None
         dem = load_dem(dem_file)
         west, south, east, north = dem.bounds
         for label, lats, lons, alts_m in samples:
@@ -191,7 +197,7 @@ def _terrain_issues(
         issues.append(PlanIssue(
             "terrain_not_checked",
             f"Terrain could not be fully checked for {len(unchecked)} segment(s): "
-            "no altitude, or no DEM coverage.",
+            "no altitude, or no DEM coverage (such as open ocean).",
             unchecked,
         ))
     return issues

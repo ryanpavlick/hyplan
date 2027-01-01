@@ -30,6 +30,7 @@ Schedule = list[list[list[str]]]
 _TOLERANCE_H = 1e-6
 _PATIENCE = 0.7  # stop after this fraction of the time limit without improvement
 _MISSING_H = 1e6  # stands in for a leg that can't be flown
+_NO_LIMIT_H = 1e4  # stands in for an infinite limit in the solver
 
 
 @dataclass(frozen=True)
@@ -238,7 +239,8 @@ def solve_schedule(
     def ms(hours: float) -> int:
         return math.ceil(hours * 3.6e6)
 
-    endurance, daily = int(limits.max_endurance * 3.6e6), int(limits.max_daily * 3.6e6)
+    endurance = int(min(limits.max_endurance, _NO_LIMIT_H) * 3.6e6)
+    daily = int(min(limits.max_daily, _NO_LIMIT_H) * 3.6e6)
     forbidden = 10 * (endurance + daily)
     skip_penalty = forbidden + (days + 1) * daily  # outweighs any time saved
 

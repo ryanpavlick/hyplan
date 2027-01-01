@@ -197,8 +197,13 @@ class _CostModel:
         """Time to fly an item itself, by planning it in isolation."""
         if isinstance(item, Waypoint):
             return 0.0 if item.delay is None else float(item.delay.m_as(ureg.hour))
-        if isinstance(item, Pattern) and not item.elements():
-            return 0.0
+        if isinstance(item, Pattern):
+            elements = item.elements()
+            if not elements:
+                return 0.0
+            if len(elements) == 1 and isinstance(elements[0], Waypoint):
+                # A lone waypoint has no segments to plan, only its loiter.
+                return self.internal(elements[0])
         plan = compute_flight_plan(
             self.aircraft, [item], validate=False, **self.planner_kwargs())
         return float(plan["time_to_segment"].sum()) / 60.0
@@ -773,10 +778,10 @@ class _Mission:
             max_daily_flight_time = max(_DEFAULT_DAILY_HOURS, max_endurance)
 
         # Both ends of the mission must be in the graph.
-        airports = list(airports)
+        by_code = {a.icao_code: a for a in airports}
         for airport in (takeoff_airport, return_airport):
-            if airport.icao_code not in {a.icao_code for a in airports}:
-                airports.append(airport)
+            by_code.setdefault(airport.icao_code, airport)
+        airports = list(by_code.values())
 
         logger.info(f"Building flight graph for {len(flight_lines)} items and {len(airports)} airports...")
         G = build_graph(aircraft, flight_lines, airports, **costs.planner_kwargs())
@@ -1087,6 +1092,9 @@ def _greedy_schedule(mission: _Mission) -> tuple[Schedule, list[str]]:
                 current_node = return_icao
 
         schedule.append(sorties)
+        if G.nodes[current_node]["nodetype"] != "airport":
+            logger.info(f"Day {day}: The aircraft has not landed; stopping optimization.")
+            break
         day_start_node = current_node
         logger.info(f"Day {day} complete: {daily_time:.2f}h flown")
 
@@ -1260,6 +1268,8 @@ def optimize_route(
     the greedy schedule skipped items and ``max_days`` allows it.  Every day
     ends at ``return_airport``.  The solver's answer is checked against every limit
     independently, and the greedy schedule is returned if it isn't better.
+    If the greedy schedule breaks a limit, any legal schedule is preferred,
+    even one that flies fewer items.
 
     The search stops at a time limit, so results can differ between runs and
     computers.  There is no guarantee that the schedule is the best possible.
@@ -1306,15 +1316,16 @@ def optimize_route(
         return -items, days_used, schedule_hours(G, schedule, limits)
 
     n_flown = -score(greedy)[0]
-    if n_flown == 0 or find_violations(G, greedy, limits, mission.takeoff, mission.home):
-        # Nothing can be flown, or there is no legal way home: the solver's
-        # model has no answer for either.
+    if n_flown == 0:
         return mission.result(greedy, issues, "greedy")
+    # A greedy schedule that breaks a limit can't be improved on, only replaced.
+    legal = not find_violations(G, greedy, limits, mission.takeoff, mission.home)
+    start: Schedule = greedy if legal else []
 
     days = len(greedy)
     if n_flown < len(G.graph["item_keys"]) and (limits.max_days is None or days < limits.max_days):
         days += 1  # room to fit in what greedy skipped
-    best, method = greedy, "greedy"
+    best, method = start, "greedy"
 
     def search(initial: Schedule, days: int, seconds: float) -> bool:
         """Run the solver; keep its schedule if it is legal and better."""
@@ -1336,12 +1347,12 @@ def optimize_route(
         return True
 
     if minimize == "time":
-        search(greedy, days, time_limit)
+        search(start, days, time_limit)
     else:
         # Find a short schedule, then repeatedly take away its lightest day
         # and search for a way to fit that day's items into the others.
         deadline = time.monotonic() + time_limit
-        search(greedy, days, 0.4 * time_limit)
+        search(start, days, 0.4 * time_limit)
         while len(best) > 1:
             fewer = len(best) - 1
             remaining = deadline - time.monotonic()
@@ -1352,7 +1363,9 @@ def optimize_route(
             initial = [day for d, day in enumerate(best) if d != lightest]
             if not search(initial, fewer, remaining if fewer == 1 else 0.6 * remaining):
                 break
-    return mission.result(best, issues, method)
+    if method == "greedy":
+        return mission.result(greedy, issues, method)
+    return mission.result(best, [], method)
 
 
 def plan_sorties(
@@ -1380,7 +1393,8 @@ def plan_sorties(
             :func:`optimize_route`.
         **plan_kwargs: Extra or replacement arguments for
             :func:`~hyplan.planning.compute_flight_plan`.  Line offsets, wind
-            and ``takeoff_time`` default to those the optimizer used.  With a
+            and ``takeoff_time`` default to those the optimizer used; passing
+            any wind argument replaces the optimizer's wind entirely.  With a
             ``takeoff_time``, each later day takes off 24 h after the previous
             one, and a flight after a refuel stop leaves once the flight
             before it has landed and refueled.
@@ -1389,7 +1403,12 @@ def plan_sorties(
         One GeoDataFrame per sortie, in the order of ``result["sorties"]``,
         with ``day`` and ``sortie`` columns added.
     """
-    options = {**result["planning_options"], **plan_kwargs}
+    options = dict(result["planning_options"])
+    wind_args = ("wind_speed", "wind_direction", "wind_source")
+    if any(plan_kwargs.get(name) is not None for name in wind_args):
+        # A new wind replaces the optimizer's, whichever way each was given.
+        options.update(dict.fromkeys(wind_args))
+    options.update(plan_kwargs)
     first_takeoff = options.pop("takeoff_time")
     validate = options.pop("validate", True)
     turnaround_h = result["takeoff_landing_overhead"] + result["refuel_time"]

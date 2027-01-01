@@ -317,6 +317,64 @@ class TestOptimizeRoute:
         assert "Discarding" in caplog.text
         assert all(s.estimated_time <= 1.5 for s in result["sorties"])
 
+    def test_duplicate_airports_are_ignored(self, b200):
+        sba, bur = Airport("KSBA"), Airport("KBUR")
+        result = optimize_route(
+            b200, _scattered(16, 0), [sba, bur, Airport("KBUR")], sba, time_limit=2, **LIMITS)
+        assert result["method"] == "ortools"
+        assert result["items_covered"] == 16
+        _check(result, LIMITS)
+
+    def test_infinite_limits(self, b200):
+        sba = Airport("KSBA")
+        limits = {"max_endurance": float("inf"), "max_daily_flight_time": float("inf")}
+        result = optimize_route(b200, _scattered(8, 0), [sba], sba, time_limit=0.5, **limits)
+        assert result["items_covered"] == 8
+        assert result["days_used"] == 1
+        _check(result, limits)
+
+    def test_illegal_greedy_schedule_is_replaced(self, b200, monkeypatch):
+        """Greedy flies to a line it can't get home from; the solver skips it."""
+        def line(lon, name):
+            return FlightLine.start_length_azimuth(
+                lat1=34.8, lon1=lon, length=ureg.Quantity(25, "kilometer"), az=90,
+                altitude_msl=ureg.Quantity(20000, "feet"), site_name=name)
+
+        cost = fo._CostModel
+        arrival, departure, transit = cost.arrival, cost.departure, cost.transit
+
+        def no_way_home(self, wp, airport):
+            if wp.longitude > -119 and airport.icao_code == "KSBA":
+                raise HyPlanValueError("unflyable")
+            return arrival(self, wp, airport)
+
+        def no_way_back(self, start, end):
+            if start.wp.longitude > -119:
+                raise HyPlanValueError("unflyable")
+            return transit(self, start, end)
+
+        def one_way_airport(self, airport, wp):
+            if airport.icao_code == "KBUR":
+                raise HyPlanValueError("unflyable")
+            return departure(self, airport, wp)
+
+        def no_ferry(self, start, end):
+            raise HyPlanValueError("unflyable")
+
+        monkeypatch.setattr(cost, "arrival", no_way_home)
+        monkeypatch.setattr(cost, "transit", no_way_back)
+        monkeypatch.setattr(cost, "departure", one_way_airport)
+        monkeypatch.setattr(cost, "ferry", no_ferry)
+        sba, bur = Airport("KSBA"), Airport("KBUR")
+        args = (b200, [line(-119.8, "NEAR"), line(-118.5, "TRAP")], [sba, bur], sba)
+        greedy = greedy_optimize(*args)
+        assert any("without reaching the return airport" in m for m in greedy["issues"])
+        result = optimize_route(*args, time_limit=0.5)
+        assert result["method"] == "ortools"
+        assert result["items_skipped"] == ["TRAP"]
+        assert result["sorties"][-1].return_airport is sba
+        assert len(result["issues"]) == 1
+
     def test_nothing_flyable(self, b200):
         sba = Airport("KSBA")
         result = optimize_route(b200, _scattered(2, 0), [sba], sba, max_endurance=0.1)

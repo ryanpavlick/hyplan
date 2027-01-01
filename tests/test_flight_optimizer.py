@@ -1359,6 +1359,44 @@ class TestSorties:
         assert result["sorties"][-1].return_airport is None
         assert len(plan_sorties(b200, result)) == 1
 
+    def test_scheduling_stops_when_a_day_never_lands(self, b200, monkeypatch):
+        """The next day can't start from a flight line."""
+        _break_arrivals_at(monkeypatch, "KSFO")
+        sba = Airport("KSBA")
+        result = greedy_optimize(
+            b200, _parallel_lines(12, 80), [sba], sba, Airport("KSFO"),
+            max_endurance=2.5, max_daily_flight_time=2.5)
+        assert result["days_used"] == 1
+        assert 0 < result["items_covered"] < 12
+        assert result["sorties"][-1].return_airport is None
+        assert any("no return edge" in m for m in result["issues"])
+
+    def test_plan_sorties_can_switch_wind_type(self, b200):
+        from hyplan.planning import compute_flight_plan
+        from hyplan.winds import ConstantWindField
+
+        sba = Airport("KSBA")
+        field = {"wind_source": ConstantWindField(WIND["wind_speed"], WIND["wind_direction"])}
+        lines = _parallel_lines(2)
+        for used, new in ((WIND, field), (field, WIND), ({}, WIND)):
+            result = greedy_optimize(b200, lines, [sba], sba, **used)
+            [sortie] = result["sorties"]
+            [plan] = plan_sorties(b200, result, **new)
+            expected = compute_flight_plan(b200, sortie.flight_sequence, sba, sba, **WIND)
+            assert _plan_hours(plan) == pytest.approx(_plan_hours(expected))
+
+    @pytest.mark.parametrize("delay, hours", [(None, 0.0), (30, 0.5)])
+    def test_pattern_with_one_waypoint(self, b200, delay, hours):
+        point = Waypoint(
+            34.8, -119.5, 90.0, ureg.Quantity(5000, "meter"), segment_type="pattern",
+            delay=None if delay is None else ureg.Quantity(delay, "minute"))
+        item = Pattern(kind="polygon", name="ONE", params={}, waypoints=[point])
+        sba = Airport("KSBA")
+        result = greedy_optimize(b200, [item], [sba], sba)
+        assert result["items_covered"] == 1
+        assert result["graph"]["ONE_start"]["ONE_end"]["weight"] == pytest.approx(hours)
+        self._check(b200, result)
+
     def test_no_items_flown_gives_no_sorties(self, b200):
         sba = Airport("KSBA")
         result = greedy_optimize(b200, _parallel_lines(2), [sba], sba, max_endurance=0.1)
