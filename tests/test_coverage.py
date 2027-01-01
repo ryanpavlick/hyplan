@@ -100,7 +100,8 @@ class TestOptimizeFlightBox:
         sensor = AVIRIS3()
         current = greedy_optimize(
             b200, box_around_polygon(sensor, ALTITUDE, TALL_U), [sba], sba)
-        result = optimize_flight_box(b200, sensor, ALTITUDE, TALL_U, sba)
+        result = optimize_flight_box(
+            b200, sensor, ALTITUDE, TALL_U, sba, optimizer=greedy_optimize)
         assert result.schedule["items_skipped"] == []
         assert result.schedule["total_time"] < 0.95 * current["total_time"]
         # Along the arms of the U.
@@ -111,16 +112,17 @@ class TestOptimizeFlightBox:
 
     def test_wind_changes_estimates(self, b200, sba):
         args = (b200, AVIRIS3(), ALTITUDE, TRIANGLE, sba)
-        calm = optimize_flight_box(*args, azimuths=[90])
+        calm = optimize_flight_box(*args, optimizer=greedy_optimize, azimuths=[90])
         windy = optimize_flight_box(
-            *args, azimuths=[90], wind_speed=ureg.Quantity(60, "knot"), wind_direction=270.0)
+            *args, optimizer=greedy_optimize, azimuths=[90],
+            wind_speed=ureg.Quantity(60, "knot"), wind_direction=270.0)
         assert windy.candidates["estimated_hours"][0] > calm.candidates["estimated_hours"][0]
         assert windy.schedule["planning_options"]["wind_direction"] == 270.0
 
     def test_higher_ground_needs_more_lines(self, b200, sba):
         args = (b200, AVIRIS3(), ALTITUDE, TRIANGLE, sba)
-        low = optimize_flight_box(*args, azimuths=[90])
-        high = optimize_flight_box(*args, azimuths=[90], ground_elevation=ureg.Quantity(2500, "meter"))
+        low = optimize_flight_box(*args, optimizer=greedy_optimize, azimuths=[90])
+        high = optimize_flight_box(*args, optimizer=greedy_optimize, azimuths=[90], ground_elevation=ureg.Quantity(2500, "meter"))
         assert len(high.lines) > len(low.lines)
 
     def test_layout_that_flies_everything_is_preferred(self, b200, sba):
@@ -135,10 +137,34 @@ class TestOptimizeFlightBox:
         assert result.candidates["skipped_km"][1] > 0
 
     def test_line_names_are_unique(self, b200, sba):
-        result = optimize_flight_box(b200, AVIRIS3(), ALTITUDE, U_SHAPE, sba, azimuths=[90], box_name="U")
+        result = optimize_flight_box(
+            b200, AVIRIS3(), ALTITUDE, U_SHAPE, sba, azimuths=[90], box_name="U",
+            optimizer=greedy_optimize)
         names = [line.site_name for line in result.lines]
         assert len(set(names)) == len(names)
         assert all(name.startswith("U_L") for name in names)
+
+    def test_uses_ortools_when_installed(self, b200, sba):
+        pytest.importorskip("ortools")
+        args = (b200, AVIRIS3(), ALTITUDE, TALL_U, sba)
+        limits = {"azimuths": [0, 90], "max_endurance": 1.6}
+        greedy = optimize_flight_box(*args, optimizer=greedy_optimize, **limits)
+        best = optimize_flight_box(*args, time_limit=2, **limits)
+        assert best.schedule["method"] == "ortools"
+        assert best.schedule["items_skipped"] == []
+        assert best.schedule["total_time"] < greedy.schedule["total_time"]
+        assert all(s.estimated_time <= 1.6 + 1e-6 for s in best.schedule["sorties"])
+
+    def test_falls_back_to_greedy_without_ortools(self, b200, sba, monkeypatch, caplog):
+        import sys
+        monkeypatch.setitem(sys.modules, "ortools", None)
+        monkeypatch.setitem(sys.modules, "ortools.constraint_solver", None)
+        with caplog.at_level("INFO", logger="hyplan.coverage"):
+            result = optimize_flight_box(
+                b200, AVIRIS3(), ALTITUDE, TRIANGLE, sba, azimuths=[90], time_limit=2)
+        assert result.schedule["method"] == "greedy"
+        assert "hyplan[routing]" in caplog.text
+        assert "Ignored without OR-Tools: time_limit" in caplog.text
 
     @pytest.mark.parametrize("change, message", [
         ({"instrument": UAVSAR_Lband()}, "centered"),

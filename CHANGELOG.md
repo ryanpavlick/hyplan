@@ -29,7 +29,8 @@
   schedule.  Needs the new `routing` extra
   (`pip install hyplan[routing]`).
 - `optimize_flight_box` covers an area with flight lines in the direction
-  that takes the least flight time, counting turns, wind and transit.
+  that takes the least flight time, counting turns, wind and transit.  It
+  schedules with OR-Tools if installed, and greedily otherwise.
 
 ### Changed
 

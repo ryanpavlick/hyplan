@@ -24,11 +24,12 @@ from shapely.affinity import rotate
 from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
+from ._route_search import _require_ortools
 from .aircraft import Aircraft
 from .airports import Airport
-from .exceptions import HyPlanValueError
+from .exceptions import HyPlanRuntimeError, HyPlanValueError
 from .flight_line import FlightLine
-from .flight_optimizer import _CostModel, _LegEnd, greedy_optimize
+from .flight_optimizer import _CostModel, _LegEnd, greedy_optimize, optimize_route
 from .geometry import (
     minimum_rotated_rectangle,
     rectangle_dimensions,
@@ -88,7 +89,7 @@ def optimize_flight_box(
     azimuth_step: float = 5,
     n_schedule: int = 3,
     box_name: str = "Line",
-    optimizer: Callable[..., dict[str, Any]] = greedy_optimize,
+    optimizer: Callable[..., dict[str, Any]] | None = None,
     **optimizer_kwargs: Any,
 ) -> FlightBoxResult:
     """Cover an area with parallel flight lines in the least flight time.
@@ -128,10 +129,15 @@ def optimize_flight_box(
             but less likely to miss the best one.  Many lines with wind can take
             a minute or more.
         box_name: Prefix for flight line names.
-        optimizer: :func:`~hyplan.flight_optimizer.greedy_optimize` or
-            :func:`~hyplan.flight_optimizer.optimize_route`.
+        optimizer: Function that schedules the lines.  By default,
+            :func:`~hyplan.flight_optimizer.optimize_route` if OR-Tools is
+            installed, otherwise
+            :func:`~hyplan.flight_optimizer.greedy_optimize`.  Greedy is
+            several times faster, and nearly as good if no refueling is needed.
         **optimizer_kwargs: Other arguments for the optimizer, such as
             ``return_airport``, ``max_endurance`` or ``wind_source``.
+            ``time_limit`` (seconds, default 5) applies to each direction
+            scheduled.
 
     Returns:
         A :class:`FlightBoxResult`.
@@ -155,6 +161,9 @@ def optimize_flight_box(
     margin_m = end_margin.m_as(ureg.meter)
     if margin_m < 0:
         raise HyPlanValueError("end_margin must not be negative.")
+
+    if optimizer is None:
+        optimizer = _default_optimizer(optimizer_kwargs)
 
     swath_m = float(instrument.swath_width(height).m_as(ureg.meter))
     spacing_m = swath_m * (1 - overlap / 100)
@@ -241,6 +250,24 @@ def optimize_flight_box(
     best = float(table["azimuth"][0])
     lines, schedule = results[best]
     return FlightBoxResult(lines, best, schedule, table)
+
+
+def _default_optimizer(optimizer_kwargs: dict[str, Any]) -> Callable[..., dict[str, Any]]:
+    """``optimize_route`` if OR-Tools is installed, otherwise ``greedy_optimize``.
+
+    Removes arguments that only ``optimize_route`` accepts when falling back.
+    """
+    try:
+        _require_ortools()
+    except HyPlanRuntimeError:
+        logger.info(
+            "OR-Tools is not installed; using greedy_optimize. "
+            "For shorter schedules: pip install hyplan[routing]")
+        ignored = [k for k in ("time_limit", "minimize") if optimizer_kwargs.pop(k, None) is not None]
+        if ignored:
+            logger.warning(f"Ignored without OR-Tools: {', '.join(ignored)}.")
+        return greedy_optimize
+    return optimize_route
 
 
 def _local_projection(area: BaseGeometry) -> tuple[Callable[..., Any], Callable[..., Any]]:

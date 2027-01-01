@@ -24,6 +24,12 @@ plans = plan_sorties(aircraft, result.schedule)
 print(result.candidates)  # time for each direction tried
 ```
 
+It schedules the lines with `optimize_route` if OR-Tools is installed
+(`pip install hyplan[routing]`), and with `greedy_optimize` otherwise.  OR-Tools
+takes up to `time_limit` seconds for each direction scheduled (three or four by
+default).  It is worth having when the survey needs refueling or several days.
+For a quick answer, pass `optimizer=greedy_optimize`.
+
 It assumes flat ground at `ground_elevation`, and a swath centered on the
 track, so it can't be used with side-looking radars.
 
