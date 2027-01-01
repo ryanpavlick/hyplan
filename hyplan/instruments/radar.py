@@ -94,6 +94,7 @@ def check_lband_radar_exclusions(
         swath_polygons = [swath_polygons]
 
     # Load exclusion zone GeoJSON
+    collection: dict[Any, Any]
     if geojson is None:
         if not os.path.exists(_DEFAULT_EXCLUSION_ZONES_PATH):
             raise FileNotFoundError(
@@ -102,20 +103,22 @@ def check_lband_radar_exclusions(
                 "Pass a geojson= path or dict to check_lband_radar_exclusions()."
             )
         with open(_DEFAULT_EXCLUSION_ZONES_PATH) as f:
-            geojson = json.load(f)
+            collection = json.load(f)
     elif isinstance(geojson, str):
         if not os.path.exists(geojson):
             raise FileNotFoundError(f"GeoJSON file not found: {geojson!r}")
         with open(geojson) as f:
-            geojson = json.load(f)
+            collection = json.load(f)
+    else:
+        collection = geojson
 
-    if geojson.get("type") != "FeatureCollection":  # type: ignore[union-attr]  # narrowed to dict via load above
+    if collection.get("type") != "FeatureCollection":
         raise HyPlanValueError("geojson must be a GeoJSON FeatureCollection")
 
     # Parse exclusion zone polygons
     zone_names: list[str] = []
     zone_geoms: list[Polygon] = []
-    for feature in geojson.get("features", []):  # type: ignore[union-attr]  # narrowed to dict via load above
+    for feature in collection.get("features", []):
         geom = shape(feature["geometry"])
         if not isinstance(geom, Polygon):
             continue

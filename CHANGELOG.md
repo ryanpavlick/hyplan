@@ -77,6 +77,9 @@
   patterns.
 - `items_skipped` and `lines_skipped` are in input order instead of a
   random order that changed between runs.
+- Transits flown directly downwind no longer pick up needless turns.
+  Rounding could rule out the direct path when the start and end headings
+  both matched the wind direction, making the leg several times longer.
 
 ### Docs
 

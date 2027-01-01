@@ -10,8 +10,13 @@ from typing import Any
 import numpy as np
 
 
-def _mod2pi(angle: "float | np.floating | np.ndarray[Any, np.dtype[Any]]") -> "float | np.floating | np.ndarray[Any, np.dtype[Any]]":
+def _mod2pi(angle: float) -> float:
     return angle % (2.0 * math.pi)
+
+
+def _angle_between(a: float, b: float) -> float:
+    """Unsigned angle between two directions, from 0 to pi."""
+    return abs(math.remainder(a - b, 2.0 * math.pi))
 
 
 _EPS = 1e-6
@@ -184,8 +189,8 @@ def _try_numerical(
             alpha_check = math.atan2(
                 Va * math.sin(del1 * w * t1 + phi1),
                 Va * math.cos(del1 * w * t1 + phi1) + vw)
-            seg_dir = _mod2pi(math.atan2(y2t2 - y1t2, x2t2 - x1t2))
-            if abs(_mod2pi(seg_dir) - _mod2pi(alpha_check)) > math.pi / 2:
+            seg_dir = math.atan2(y2t2 - y1t2, x2t2 - x1t2)
+            if _angle_between(seg_dir, alpha_check) > math.pi / 2:
                 continue
 
             T = _compute_total_time(Va, vw, w, t2pi, del1, del2, phi1, phi2,
@@ -208,8 +213,8 @@ def _compute_total_time(
 
     # Direction validation for analytical case
     if alpha is not None:
-        seg_dir = _mod2pi(math.atan2(y2t2 - y1t2, x2t2 - x1t2))
-        if abs(_mod2pi(seg_dir) - _mod2pi(alpha)) > math.pi / 2:
+        seg_dir = math.atan2(y2t2 - y1t2, x2t2 - x1t2)
+        if _angle_between(seg_dir, alpha) > math.pi / 2:
             return None
 
     xt2dot = Va * math.cos(del2 * w * t2 + phi2) + vw

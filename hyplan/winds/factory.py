@@ -112,7 +112,7 @@ def wind_field_from_plan(
     if source_lower == "still_air":
         return StillAirField()
 
-    bbox = {
+    bbox: dict[str, Any] = {
         "lat_min": lat_min,
         "lat_max": lat_max,
         "lon_min": lon_min,
