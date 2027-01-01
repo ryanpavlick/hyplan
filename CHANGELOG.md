@@ -60,6 +60,12 @@
 
 ### Bug fixes
 
+- `find_overpasses` missed passes over regions smaller than the distance a
+  satellite moves in one coarse step (about 400 km), and passes with one
+  track point inside the region, or none.
+- `compute_flight_plan` ignored a speed set on a flight line.
+- `FlightLine` transforms such as `offset_along` and `reverse` keep the end
+  waypoint's own speed instead of copying the start waypoint's.
 - Eight aircraft (`BAS_TwinOtter`, `DLR_HALO`, `FAAM_BAe146`, `NERC_DO228`,
   `NOAA_GIV`, `NOAA_TwinOtter`, `NOAA_WP3D`, `SAFIRE_ATR42`) had negative
   descent rates, so descents took negative time or vanished from the plan.

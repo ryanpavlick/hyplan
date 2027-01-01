@@ -107,7 +107,7 @@ EARTHDATA_TOKEN=your_token_here
 OPENAIP_API_KEY=your_key_here
 ```
 
-Google Earth Engine (required for `hyplan.clouds`) uses OAuth — run
+Google Earth Engine (only for MODIS cloud data in `hyplan.clouds`) uses OAuth — run
 `earthengine authenticate` once to store credentials locally.
 
 ---

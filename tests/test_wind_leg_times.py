@@ -7,6 +7,7 @@ import pytest
 
 from hyplan.aircraft import NASA_ER2, KingAirB200
 from hyplan.dubins3d import DubinsPath2D
+from hyplan.flight_line import FlightLine
 from hyplan.planning import compute_flight_plan
 from hyplan.planning.isochrone import _leg_time
 from hyplan.units import ureg
@@ -103,3 +104,25 @@ def test_ground_length_in_wind_matches_a_dense_sum(lon, wind):
     # Halfway in time is halfway in air distance.
     assert path.air_distance_at(dense[:10_000].sum()) == pytest.approx(
         path.length.magnitude / 2, rel=2e-3)
+
+
+def test_line_end_keeps_its_own_speed():
+    """The end waypoint's speed is for the leg that leaves the line."""
+    alt = 60_000 * ureg.feet
+    fast = 200 * ureg.meter / ureg.second
+    line = FlightLine(
+        Waypoint(0.0, 0.0, 90.0, alt, speed=70 * ureg.meter / ureg.second),
+        Waypoint(0.0, 0.5, 90.0, alt, speed=fast))
+    longer = line.offset_along(1000 * ureg.meter, 1000 * ureg.meter)
+    assert longer.waypoint1.speed.m_as("meter/second") == pytest.approx(70)
+    assert longer.waypoint2.speed.m_as("meter/second") == pytest.approx(200)
+
+
+def test_a_lines_own_speed_is_used():
+    alt = 60_000 * ureg.feet
+    line = FlightLine(
+        Waypoint(0.0, 0.0, 90.0, alt, speed=100 * ureg.meter / ureg.second),
+        Waypoint(0.0, 2.0, 90.0, alt))
+    plan = compute_flight_plan(NASA_ER2(), [line])
+    flown = plan[plan.segment_type == "flight_line"].iloc[0]
+    assert flown["distance"] * 1852 / flown["time_to_segment"] / 60 == pytest.approx(100, rel=1e-3)
