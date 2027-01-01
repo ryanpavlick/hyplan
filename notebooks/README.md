@@ -161,6 +161,7 @@ These notebooks read locally-cached IWG1 / ICARTT / NetCDF files from `data/<air
 
 | Notebook | Description | When to Use |
 |----------|-------------|-------------|
+| [planner.ipynb](planner.ipynb) | Plan flights on a map inside the notebook: draw lines and flight boxes, optimize their order, add a second aircraft, overlay weather and export files. | When you would rather draw a flight than write it, or adjust one you wrote. |
 | [export_formats.ipynb](export_formats.ipynb) | Export flight plans to KML, KMZ, GPX, XLSX, CSV, IWG1 / ICARTT-style files, TrackAir, ForeFlight, Honeywell, and pilot-facing briefing formats. | When you need to share flight plans with collaborators, GIS tools, notebooks, or flight-team review workflows. |
 
 ---
@@ -226,5 +227,6 @@ These notebooks read locally-cached IWG1 / ICARTT / NetCDF files from `data/<air
 | calibration/NASA_ER2/sortie_replay | No | None | None | Local `data/NASA_ER2/` (gitignored) |
 | calibration/NASA_ER2/planned_vs_flown | No | None | `[planned]` | Local `data/NASA_ER2/` (gitignored) |
 | satellite_coordination | Yes | None | None | No |
+| planner | Yes | None | `[planner]` | No |
 | export_formats | Yes | None | None | No |
 | validation | No | None | None | No |

@@ -192,6 +192,16 @@ publication figures, or producing a campaign artifact.
 **Use it when:** organizing a multi-day or multi-flight survey
 into a coherent, version-controlled artifact.
 
+### Notebook planner ([`hyplan/planner/`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/planner), [`hyplan/script.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/script.py))
+
+* `Planner`: plan flights on a map in a notebook.
+* `FlightScript`: the flight as steps, which the planner edits.
+* Inside `planner/`: `document.py` holds the plan, `edits.py` and `survey.py`
+  change it, `files.py` reads and writes files, `layers.py` and `weather.py`
+  draw the map, and `widget.py` connects them to the page in `static/`.
+
+**Use it when:** you would rather draw a flight than write it.
+
 ### Missions ([`hyplan/mission.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/mission.py), [`hyplan/moving_lines.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/moving_lines.py))
 
 * `Mission`: several flights on a shared clock, with positions, close
