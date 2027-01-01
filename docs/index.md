@@ -37,6 +37,7 @@ api/flight_line
 api/waypoint
 api/maneuvers
 api/script
+api/planner
 api/lait
 api/flight_box
 api/pattern

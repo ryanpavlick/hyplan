@@ -1,7 +1,8 @@
 # Flight scripts
 
 A `FlightScript` is a flight written as steps, with named places, variables,
-loops and conditions. [Goddard files](lait.md) are read into one.
+loops and conditions. It is what the [notebook planner](planner.md) edits and
+what [Goddard files](lait.md) are read into.
 
 ```python
 import datetime

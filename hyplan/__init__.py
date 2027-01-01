@@ -135,6 +135,8 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "MovingLinesAnnotation", "MovingLinesFlight", "MovingLinesPattern", "read_moving_lines",
         "read_moving_lines_annotations", "read_moving_lines_pattern",
     ),
+    # Not in __all__: it needs the planner extra, and "import *" must not.
+    ".planner.widget": ("Planner",),
     ".script": ("FlightScript", "Place"),
     ".pattern": ("Pattern",),
     ".planning": (
@@ -348,6 +350,7 @@ if TYPE_CHECKING:
         read_moving_lines_pattern,
     )
     from .pattern import Pattern
+    from .planner.widget import Planner as Planner
     from .planning import (
         PlanIssue,
         compute_concentric_isochrones,

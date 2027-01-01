@@ -64,6 +64,7 @@ continue to be refined as ADS-B calibration data becomes available.
 | `hyplan.instruments.FrameCamera` | Frame camera and multi-camera rig |
 | `hyplan.maneuvers` | Maneuver-by-maneuver flight builder |
 | `hyplan.script` | Flights written as steps, with places, variables and loops |
+| `hyplan.planner` | Flight planner inside a notebook |
 | `hyplan.lait` | Reads and writes Goddard Flight Planner (`.flt`) files |
 | `hyplan.mission` | Several flights on a shared clock |
 | `hyplan.moving_lines` | Reads Moving Lines workbooks |

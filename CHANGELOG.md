@@ -38,6 +38,10 @@
   that changes altitude evenly along its length.  `Aircraft` has a new
   optional `cruise_climb_rate`, set for the ER-2 (280 ft/h, from IWG1 flight
   logs).
+- `Planner`: a flight planner inside a notebook, with a map, maneuvers,
+  flight boxes that stay live, line ordering, several aircraft, map layers,
+  forecasts and file export.  Needs the new `planner` extra
+  (`pip install hyplan[planner]`).
 - `FlightScript` describes a flight as steps with named places, variables,
   loops and conditions, and saves it as JSON.
 - `read_moving_lines_annotations` reads the marks in a Moving Lines workbook,
