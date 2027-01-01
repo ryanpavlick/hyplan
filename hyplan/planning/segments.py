@@ -249,7 +249,9 @@ def process_flight_phase(
     - If ascending, the phase is labeled ``"takeoff"`` when ``segment_name``
       is ``"Departure"``, otherwise ``"climb"``.
     - If descending, the phase is labeled ``"approach"`` when ``segment_name``
-      is ``"Arrival"``, otherwise ``"descent"``.
+      is ``"Arrival"``, otherwise ``"descent"``.  A phase keyed
+      ``"approach"`` (from an aircraft's ``approach_profile``) is always
+      labeled ``"approach"``.
     - If no altitude change, the phase is labeled ``"transit"``.
 
     If ``override_segment_type`` is provided (e.g. ``"pattern"`` or

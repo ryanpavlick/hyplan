@@ -6,7 +6,11 @@ import logging
 from typing import Any
 
 import numpy as np
+from rasterio.features import geometry_mask
+from rasterio.transform import Affine
+from shapely.geometry import Polygon, box
 
+from ..exceptions import HyPlanValueError
 from ..geometry import process_linestring
 from ._demgrid import DEMGrid
 from .io import generate_demfile, load_dem
@@ -53,18 +57,59 @@ def get_elevations_from_grid(
     return raster[ys, xs]  # type: ignore[no-any-return]  # numpy fancy-indexing returns Any
 
 
-def get_min_max_elevations(dem_file: str) -> tuple[float, float]:
+def get_min_max_elevations(
+    dem_file: str, polygon: Polygon | None = None
+) -> tuple[float, float]:
     """
     Get the minimum and maximum elevation values from a DEM file.
 
     Args:
         dem_file (str): Path to the DEM file.
+        polygon: Optional area of interest (WGS84 lon/lat).  When given, only
+            pixels touching the polygon are considered and no-data pixels are
+            ignored.  By default the whole raster is used, which for
+            auto-downloaded DEMs means complete 1-degree tiles.
 
     Returns:
-        Tuple[float, float]: (min_elevation, max_elevation) in the DEM file.
+        Tuple[float, float]: (min_elevation, max_elevation).
+
+    Raises:
+        HyPlanValueError: If ``polygon`` contains no valid DEM pixels.
     """
     dem = load_dem(dem_file)
-    return dem.raster_min, dem.raster_max
+    if polygon is None:
+        return dem.raster_min, dem.raster_max
+
+    values = np.empty(0)
+    if polygon.intersects(box(*dem.bounds)):
+        # Window the raster to the polygon's bounds before masking, so a small
+        # area in a multi-tile DEM stays cheap.
+        gt = dem.geotransform
+        west, south, east, north = polygon.bounds
+        n_rows, n_cols = dem.shape
+        col0 = max(0, int(np.floor((west - gt[0]) / gt[1])))
+        col1 = min(n_cols, int(np.floor((east - gt[0]) / gt[1])) + 1)
+        row0 = max(0, int(np.floor((north - gt[3]) / gt[5])))
+        row1 = min(n_rows, int(np.floor((south - gt[3]) / gt[5])) + 1)
+        if row1 > row0 and col1 > col0:
+            window = dem.array[row0:row1, col0:col1]
+            inside = geometry_mask(
+                [polygon],
+                out_shape=window.shape,
+                transform=Affine.from_gdal(
+                    gt[0] + col0 * gt[1] + row0 * gt[2], gt[1], gt[2],
+                    gt[3] + col0 * gt[4] + row0 * gt[5], gt[4], gt[5],
+                ),
+                all_touched=True,
+                invert=True,
+            )
+            values = window[inside].astype(float)
+            if dem.nodata is not None:
+                values = values[values != dem.nodata]
+            values = values[np.isfinite(values)]
+    if values.size == 0:
+        raise HyPlanValueError("The DEM has no valid elevations inside the polygon.")
+    return float(values.min()), float(values.max())
 
 
 def terrain_elevation_along_track(flight_line: Any, dem_file: str,

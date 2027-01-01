@@ -8,6 +8,7 @@ from hyplan.flight_box import (
     _validate_inputs,
     altitude_msl_for_pixel_size,
     box_around_center_line,
+    box_around_center_terrain,
     box_around_polygon,
     box_around_polygon_terrain,
 )
@@ -524,3 +525,87 @@ class TestBoxAroundCenterLineValidation:
         azimuths = [fl.az12.magnitude % 360 for fl in lines]
         assert min(azimuths[0], 360 - azimuths[0]) < 1.0  # ~0° (on-azimuth)
         assert azimuths[1] == pytest.approx(180.0, abs=1.0)  # reversed
+
+
+class TestTerrainClearanceArea:
+    """Issue #10: only terrain near the survey box limits the altitude."""
+
+    # ~4 km box centered in a 1-degree DEM, with a 3000 m peak ~28 km north.
+    poly = Polygon([(-118.02, 33.98), (-117.98, 33.98), (-117.98, 34.02), (-118.02, 34.02)])
+    altitude = ureg.Quantity(1500, "meter")
+
+    @staticmethod
+    def _write_dem(path, half_width=0.5):
+        import numpy as np
+        import rasterio
+        from rasterio.transform import from_origin
+
+        pixel = 0.002
+        n = round(2 * half_width / pixel)
+        north = 34.0 + half_width
+        array = np.full((n, n), 200.0, dtype="float32")
+        rows = north - (np.arange(n) + 0.5) * pixel
+        array[(rows > 34.25) & (rows < 34.3)] = 3000.0
+        with rasterio.open(
+            path, "w", driver="GTiff", height=n, width=n, count=1, dtype="float32",
+            crs="EPSG:4326", transform=from_origin(-118.0 - half_width, north, pixel, pixel),
+        ) as dst:
+            dst.write(array, 1)
+        return str(path)
+
+    @pytest.fixture
+    def dem(self, tmp_path):
+        return self._write_dem(tmp_path / "dem.tif")
+
+    def _plan(self, **kwargs):
+        return box_around_polygon_terrain(
+            AVIRIS3(), self.altitude, self.poly, azimuth=0.0, **kwargs)
+
+    def test_distant_peak_does_not_block(self, dem):
+        assert self._plan(dem_file=dem)
+
+    def test_peak_inside_buffer_still_blocks(self, dem):
+        with pytest.raises(HyPlanValueError, match="clearance"):
+            self._plan(dem_file=dem, terrain_buffer=ureg.Quantity(30, "kilometer"))
+
+    def test_downloaded_dem_covers_buffer(self, dem, monkeypatch):
+        """Without dem_file, the requested DEM extent includes the buffer."""
+        requested = {}
+
+        def fake(lats, lons):
+            requested["lats"] = lats
+            return dem
+        monkeypatch.setattr("hyplan.terrain.generate_demfile", fake)
+        assert self._plan()
+        assert requested["lats"].max() > 34.02 + 0.08  # 10 km is ~0.09 deg
+
+    def test_dem_file_skips_download(self, dem, monkeypatch):
+        def fail(*args, **kwargs):
+            raise AssertionError("should not download")
+        monkeypatch.setattr("hyplan.terrain.generate_demfile", fail)
+        assert self._plan(dem_file=dem)
+        assert box_around_center_terrain(
+            AVIRIS3(), self.altitude, 34.0, -118.0, 0.0,
+            ureg.Quantity(4, "kilometer"), ureg.Quantity(4, "kilometer"), dem_file=dem)
+
+    def test_center_terrain_forwards_buffer(self, dem):
+        with pytest.raises(HyPlanValueError, match="clearance"):
+            box_around_center_terrain(
+                AVIRIS3(), self.altitude, 34.0, -118.0, 0.0,
+                ureg.Quantity(4, "kilometer"), ureg.Quantity(4, "kilometer"),
+                dem_file=dem, terrain_buffer=ureg.Quantity(30, "kilometer"))
+
+    def test_dem_not_covering_survey_raises(self, tmp_path):
+        small = self._write_dem(tmp_path / "small.tif", half_width=0.01)
+        with pytest.raises(HyPlanValueError, match="does not cover"):
+            self._plan(dem_file=small)
+
+    def test_dem_not_covering_buffer_warns(self, tmp_path, caplog):
+        small = self._write_dem(tmp_path / "small.tif", half_width=0.05)
+        with caplog.at_level("WARNING", logger="hyplan.flight_box"):
+            assert self._plan(dem_file=small)
+        assert "terrain_buffer" in caplog.text
+
+    def test_negative_buffer_raises(self, dem):
+        with pytest.raises(HyPlanValueError, match="terrain_buffer"):
+            self._plan(dem_file=dem, terrain_buffer=ureg.Quantity(-1, "kilometer"))

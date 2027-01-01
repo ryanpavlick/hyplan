@@ -7,6 +7,9 @@
 - `hyplan.geometry.transform_geometry(func, geometry)`: vectorized
   replacement for `shapely.ops.transform`; accepts the transforms
   returned by `get_utm_transforms`.
+- `dem_file` and `terrain_buffer` arguments on
+  `box_around_polygon_terrain` and `box_around_center_terrain`, and an
+  optional `polygon` argument on `get_min_max_elevations`.
 
 ### Changed
 
@@ -15,12 +18,27 @@
   instead of `shapely.ops.transform`, which Shapely 2.2 deprecates.
   Silences the `DeprecationWarning` flood under Shapely >= 2.2.
 - Requires `shapely>=2.0` (previously unpinned).
+- `box_around_polygon_terrain` and `box_around_center_terrain` check
+  Mode 2 clearance against terrain within `terrain_buffer` (default
+  10 km) of the survey box, not whole 1-degree DEM tiles.  Distant peaks
+  no longer block low-altitude surveys, but terrain beyond the buffer is
+  no longer checked ([#10](https://github.com/ryanpavlick/hyplan/issues/10)).
 
 ### Bug fixes
 
+- A failed or corrupt DEM tile now raises `HyPlanRuntimeError` instead
+  of being dropped and the incomplete DEM cached for reuse.  Previously
+  merged DEMs are ignored and rebuilt from cached tiles.
+- Merged DEMs are written atomically, so an interrupted merge cannot
+  leave a truncated file in the cache.
 - Transits flown directly downwind no longer pick up needless turns.
   Rounding could rule out the direct path when the start and end headings
   both matched the wind direction, making the leg several times longer.
+
+### Docs
+
+- `compute_flight_plan` documents that the "approach" segment type
+  requires an aircraft with an `approach_profile`.
 
 ## v1.12.0 — 2026-10-20
 
