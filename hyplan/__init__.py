@@ -91,9 +91,9 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
     ".campaign": ("Campaign",),
     ".dubins3d": ("DubinsPath2D",),
     ".exports": (
-        "to_er2_csv", "to_excel", "to_foreflight_csv", "to_gpx",
+        "to_docx", "to_er2_csv", "to_excel", "to_foreflight_csv", "to_gpx",
         "to_honeywell_fms", "to_icartt", "to_kml", "to_pilot_excel",
-        "to_trackair", "to_txt",
+        "to_pptx", "to_trackair", "to_txt",
     ),
     ".flight_box": (
         "altitude_msl_for_pixel_size", "box_around_center_line",
@@ -129,6 +129,11 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "terminal_velocity_nrd41", "terminal_velocity_sippican_axctd",
     ),
     ".maneuvers": ("FlightBuilder",),
+    ".mission": ("CloseApproach", "Mission", "MissionFlight"),
+    ".moving_lines": (
+        "MovingLinesAnnotation", "MovingLinesFlight", "read_moving_lines",
+        "read_moving_lines_annotations",
+    ),
     ".pattern": ("Pattern",),
     ".planning": (
         "PlanIssue", "compute_concentric_isochrones", "compute_flight_plan",
@@ -140,7 +145,8 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
     ".plotting": (
         "map_airspace", "map_flight_lines", "plot_airspace_map",
         "plot_altitude_trajectory", "plot_conflict_matrix",
-        "plot_flight_plan", "plot_isochrone_static", "plot_oceanic_tracks",
+        "plot_flight_plan", "plot_isochrone_static", "plot_mission_altitude",
+        "plot_mission_map", "plot_mission_sun", "plot_oceanic_tracks",
         "plot_vertical_profile", "terrain_profile_along_track",
     ),
     ".swath": (
@@ -221,6 +227,7 @@ if TYPE_CHECKING:
     from .campaign import Campaign
     from .dubins3d import DubinsPath2D
     from .exports import (
+        to_docx,
         to_er2_csv,
         to_excel,
         to_foreflight_csv,
@@ -229,6 +236,7 @@ if TYPE_CHECKING:
         to_icartt,
         to_kml,
         to_pilot_excel,
+        to_pptx,
         to_trackair,
         to_txt,
     )
@@ -327,6 +335,13 @@ if TYPE_CHECKING:
         terminal_velocity_sippican_axctd,
     )
     from .maneuvers import FlightBuilder
+    from .mission import CloseApproach, Mission, MissionFlight
+    from .moving_lines import (
+        MovingLinesAnnotation,
+        MovingLinesFlight,
+        read_moving_lines,
+        read_moving_lines_annotations,
+    )
     from .pattern import Pattern
     from .planning import (
         PlanIssue,
@@ -351,6 +366,9 @@ if TYPE_CHECKING:
         plot_conflict_matrix,
         plot_flight_plan,
         plot_isochrone_static,
+        plot_mission_altitude,
+        plot_mission_map,
+        plot_mission_sun,
         plot_oceanic_tracks,
         plot_vertical_profile,
         terrain_profile_along_track,
@@ -462,6 +480,7 @@ __all__ = [
     "BAS_TwinOtter",
     # Campaign
     "Campaign",
+    "CloseApproach",
     "ConstantWindField",
     "ContiguityError",
     "DropsondePlan",
@@ -498,6 +517,10 @@ __all__ = [
     "LidarMount",
     "LineScanner",
     "MERRA2WindField",
+    "Mission",
+    "MissionFlight",
+    "MovingLinesAnnotation",
+    "MovingLinesFlight",
     "MultiALSLidarRig",
     "MultiCameraRig",
     "NASRAirspaceSource",
@@ -579,11 +602,16 @@ __all__ = [
     "plot_flight_plan",
     "plot_isochrone",
     "plot_isochrone_static",
+    "plot_mission_altitude",
+    "plot_mission_map",
+    "plot_mission_sun",
     "plot_oceanic_tracks",
     "plot_vertical_profile",
     "polygon",
     # Flight patterns
     "racetrack",
+    "read_moving_lines",
+    "read_moving_lines_annotations",
     "register_sensor",
     "releases_along_flight_line",
     "rosette",
@@ -599,6 +627,7 @@ __all__ = [
     "terminal_velocity_nrd41",
     "terminal_velocity_sippican_axctd",
     "terrain_profile_along_track",
+    "to_docx",
     "to_er2_csv",
     # Exports
     "to_excel",
@@ -608,6 +637,7 @@ __all__ = [
     "to_icartt",
     "to_kml",
     "to_pilot_excel",
+    "to_pptx",
     "to_trackair",
     "to_txt",
     # Units

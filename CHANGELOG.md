@@ -35,6 +35,17 @@
   that changes altitude evenly along its length.  `Aircraft` has a new
   optional `cruise_climb_rate`, set for the ER-2 (280 ft/h, from IWG1 flight
   logs).
+- `read_moving_lines_annotations` reads the marks in a Moving Lines workbook.
+- `Mission` puts several flights on a shared clock.  It gives each
+  aircraft's position at any time, finds close approaches, and sets
+  takeoff times so that flights meet at a place (`meet`) or arrive at a
+  given time (`arrive_at`).
+- `read_moving_lines` reads flights from Moving Lines workbooks, and
+  `Mission.from_moving_lines` plans all of them.
+- `to_pptx` and `to_docx` write flight briefings with a map, altitude and
+  sun plots, waypoint tables, coverage and checks.  Need the new
+  `briefing` extra (`pip install hyplan[briefing]`).
+- `plot_mission_map`, `plot_mission_altitude` and `plot_mission_sun`.
 
 ### Changed
 
@@ -70,9 +81,14 @@
 - `find_overpasses` missed passes over regions smaller than the distance a
   satellite moves in one coarse step (about 400 km), and passes with one
   track point inside the region, or none.
+- Times with a time zone were not changed to UTC in the text, CSV, KML and
+  ICARTT exports.
 - `compute_flight_plan` ignored a speed set on a flight line.
 - `FlightLine` transforms such as `offset_along` and `reverse` keep the end
   waypoint's own speed instead of copying the start waypoint's.
+- `to_excel` files did not work properly in Moving Lines.  Speed, distance
+  and time were one row too early, the last speed was 0, the date was text,
+  holds were missing, and headwind was counted twice.
 - Eight aircraft (`BAS_TwinOtter`, `DLR_HALO`, `FAAM_BAe146`, `NERC_DO228`,
   `NOAA_GIV`, `NOAA_TwinOtter`, `NOAA_WP3D`, `SAFIRE_ATR42`) had negative
   descent rates, so descents took negative time or vanished from the plan.

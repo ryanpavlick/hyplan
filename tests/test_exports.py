@@ -2,6 +2,7 @@
 
 import datetime
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -704,14 +705,15 @@ class TestExportContentValidation:
         kt_col = headers.index("HdWind [kt]") + 1
         mps_col = headers.index("HdWind [m/s]") + 1
 
-        # Data row 3 = flight_line waypoint (rows: header, takeoff, line, ...)
-        assert ws.cell(row=3, column=kt_col).value == pytest.approx(12.0)
-        assert ws.cell(row=3, column=mps_col).value == pytest.approx(
+        # As in MovingLines, a leg's wind is on the row where it ends: row 4
+        # for the flight line (rows: header, start, end of takeoff, ...).
+        assert ws.cell(row=4, column=kt_col).value == pytest.approx(12.0)
+        assert ws.cell(row=4, column=mps_col).value == pytest.approx(
             (12.0 * ureg.knot).m_as("meter/second")
         )
         # Still-air segments stay 0
         assert ws.cell(row=2, column=kt_col).value == pytest.approx(0.0)
-        assert ws.cell(row=4, column=mps_col).value == pytest.approx(0.0)
+        assert ws.cell(row=3, column=mps_col).value == pytest.approx(0.0)
 
 
 # -------------------------------------------------------------------------
@@ -818,3 +820,20 @@ class TestToTrackAir:
                 assert line.split("=", 1)[1].strip() == ""
             if line.startswith("Swath width (meters) ="):
                 assert line.split("=", 1)[1].strip() == ""
+
+
+@pytest.mark.parametrize("writer, name", [
+    (to_txt, "a.txt"), (to_er2_csv, "a.csv"), (to_foreflight_csv, "a.csv"),
+    (to_honeywell_fms, "a.csv"), (to_kml, "a.kml"), (to_icartt, "a.ict"),
+])
+def test_takeoff_time_is_converted_to_utc(flight_plan, tmp_path, writer, name):
+    """The same moment gives the same file in any time zone."""
+    utc = datetime.datetime(2027, 6, 16, 1, 30, tzinfo=datetime.timezone.utc)
+    pacific = utc.astimezone(datetime.timezone(datetime.timedelta(hours=-7)))
+    texts = []
+    for i, time in enumerate((utc.replace(tzinfo=None), pacific)):
+        (tmp_path / str(i)).mkdir()
+        path = tmp_path / str(i) / name
+        writer(flight_plan[0], str(path), takeoff_time=time)
+        texts.append(re.sub(r'(id="|#)\d+', "", path.read_text()))  # KML numbers its parts
+    assert texts[0] == texts[1]

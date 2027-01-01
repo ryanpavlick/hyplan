@@ -2,7 +2,7 @@
 
 Two formats:
 
-* :func:`to_excel` — full 24-column MovingLines working format, used for
+* :func:`to_excel` — full 27-column MovingLines working format, used for
   round-tripping with the MovingLines tool.
 * :func:`to_pilot_excel` — simplified pilot-facing layout matching the
   MovingLines ``_for_pilots.xlsx`` format.
@@ -11,6 +11,9 @@ Two formats:
 from __future__ import annotations
 
 import datetime
+import re
+from collections.abc import Sequence
+from typing import Any
 
 import geopandas as gpd
 
@@ -26,12 +29,19 @@ from ..units import ureg
 from ._common import (
     _compute_solar_azimuth,
     _compute_sza,
+    _naive_utc,
+    _safe_float,
     _utc_fraction,
     extract_waypoints,
     generate_wp_names,
 )
 
 __all__ = ["to_excel", "to_pilot_excel"]
+
+_KT_TO_MPS = ureg.Quantity(1.0, "knot").m_as("meter/second")
+# Names and comments stay text, even if they look like a formula or a link.
+_BOOK_OPTIONS = {
+    "nan_inf_to_errors": True, "strings_to_formulas": False, "strings_to_urls": False}
 
 
 # ---------------------------------------------------------------------------
@@ -47,121 +57,233 @@ def to_excel(
 ) -> None:
     """Write a full MovingLines-compatible working Excel file.
 
-    This produces the 24-column format (A-X) that MovingLines uses as its
-    internal working format, enabling round-tripping between tools.
+    The file can be opened and edited in MovingLines, then read back with
+    :func:`~hyplan.moving_lines.read_moving_lines`.  As MovingLines does,
+    each row gives the speed, distance and time of the leg arriving at it,
+    and holds are written as that waypoint's ``delayT``.
 
-    The ``HdWind [kt]`` / ``HdWind [m/s]`` columns are populated from the
-    plan's per-segment along-track wind (``tailwind_kts``, written by
-    wind-aware ``compute_flight_plan()`` runs) and are 0 for plans
-    computed without wind.  ``delayT`` and ``ClimbT`` are always written
-    as 0 — hyplan folds delays and climb time into segment timing.
+    The ``HdWind`` columns come from the plan's ``tailwind_kts`` (written for
+    flight lines by wind-aware plans), and the speed columns are airspeed
+    where it is known and ground speed otherwise.  ``ClimbT`` and turn times
+    are left at 0; MovingLines recalculates them, so its times will differ
+    somewhat from HyPlan's.
 
     Args:
         plan: Flight plan GeoDataFrame from ``compute_flight_plan()``.
         filepath: Output ``.xlsx`` path.
-        aircraft: Optional Aircraft object for metadata.
-        takeoff_time: UTC datetime of takeoff.  If *None*, times are shown
-            as elapsed minutes from 00:00 UTC.
+        aircraft: Optional Aircraft object.  Names the sheet, which is how
+            MovingLines recognizes the aircraft.
+        takeoff_time: Datetime of takeoff, in UTC unless it has a time zone.  If *None*, times are shown
+            as elapsed minutes from 00:00 UTC under today's date, and the
+            file reads back as a flight that starts then.
         mission_name: Campaign / mission name string.
+    """
+    sheet = getattr(aircraft, "aircraft_type", "") or "Flight Plan"
+    _write_working_book(filepath, [(sheet, plan, takeoff_time)], mission_name)
+
+
+_SPECIAL_HEADERS = (
+    "Label", "Type", "Lat[deg]", "Lon[deg]", "Aircraft_tab", "CumLegT[hh:mm]",
+    "LegT[hh:mm]", "LegDist[km]", "Comment", "NearestWP", "WPDist[km]",
+)
+_WORKING_HEADERS = (
+    "WP", "Lat [+-90]", "Lon [+-180]", "Speed [m/s]", "delayT [min]",
+    "Altitude [m]", "CumLegT [hh:mm]", "UTC [hh:mm]", "LocalT [hh:mm]",
+    "LegT [hh:mm]", "Dist [km]", "CumDist [km]", "Dist [Nmi]",
+    "CumDist [Nmi]", "Speed [kt]", "Altitude [kft]", "SZA [deg]",
+    "AZI [deg]", "Bearing [deg]", "ClimbT [min]", "Comments",
+    "WP names", "HdWind [kt]", "HdWind [m/s]", "Turn type", "TurnT [min]",
+    "TimePt [hh:mm]",
+)
+
+
+def working_rows(plan: gpd.GeoDataFrame) -> list[dict[str, Any]]:
+    """Waypoint rows in the MovingLines convention.
+
+    Speed, distance and time on a row describe the leg that *arrives* there,
+    and a hold is the ``delay_min`` of the waypoint it is flown at.  ``wp`` is
+    the number of the same point in ``extract_waypoints``, where a hold takes
+    two rows.  Name points by it, so that every export uses the same names.
+    """
+    rows: list[dict[str, Any]] = []
+    elapsed = 0.0
+    for wp, (_, seg) in enumerate(plan.iterrows(), start=1):
+        alt_ft = _safe_float(seg.get("start_altitude"), field="start_altitude")
+        end_ft = _safe_float(seg.get("end_altitude"), field="end_altitude")
+        minutes = _safe_float(seg.get("time_to_segment"))
+        if not rows:
+            rows.append({
+                "wp": 0,
+                "lat": seg["start_lat"], "lon": seg["start_lon"], "alt_ft": alt_ft,
+                "heading": 0.0, "speed_kt": 0.0, "headwind_kt": 0.0,
+                "dist_nm": 0.0, "leg_min": 0.0, "delay_min": 0.0,
+                "elapsed_min": 0.0, "comment": "",
+            })
+        elapsed += minutes
+        rows[-1]["heading"] = _safe_float(seg.get("start_heading"))
+        in_place = (
+            abs(seg["end_lat"] - seg["start_lat"]) < 1e-6
+            and abs(seg["end_lon"] - seg["start_lon"]) < 1e-6
+            and abs(end_ft - alt_ft) < 1.0
+        )
+        if in_place:
+            here = rows[-1]
+            here["delay_min"] += minutes
+            if len(rows) > 1:  # the first row's UTC is the start time
+                here["leg_min"] += minutes
+                here["elapsed_min"] = elapsed
+            continue
+        dist_nm = _safe_float(seg.get("distance"))
+        headwind_kt = -_safe_float(seg.get("tailwind_kts")) or 0.0
+        ground_kt = dist_nm / (minutes / 60.0) if minutes > 0 else 0.0
+        rows.append({
+            "wp": wp,
+            "lat": seg["end_lat"], "lon": seg["end_lon"], "alt_ft": end_ft,
+            "heading": _safe_float(seg.get("end_heading")),
+            # MovingLines subtracts the headwind from this speed.
+            "speed_kt": ground_kt + headwind_kt, "headwind_kt": headwind_kt,
+            "dist_nm": dist_nm, "leg_min": minutes, "delay_min": 0.0,
+            "elapsed_min": elapsed, "comment": seg.get("segment_type") or "",
+        })
+    if len(rows) > 1:
+        rows[0]["speed_kt"] = rows[1]["speed_kt"]
+    return rows
+
+
+def _sheet_names(names: Sequence[str]) -> list[str]:
+    """The sheet names used for *names*: allowed by Excel, and all different.
+
+    Names that came from here are returned unchanged.
+    """
+    used = {"special_points", "history"}  # the sheet of marks, and one Excel keeps for itself
+    sheets = []
+    for name in names:
+        base = re.sub(r"[\[\]:*?/\\]", "-", name).strip("' ")[:31].rstrip("' ") or "Flight Plan"
+        sheet, n = base, 2
+        while sheet.lower() in used:
+            suffix = f" {n}"
+            sheet, n = base[:31 - len(suffix)] + suffix, n + 1
+        used.add(sheet.lower())
+        sheets.append(sheet)
+    return sheets
+
+
+def _write_working_book(
+    filepath: str,
+    flights: Sequence[tuple[str, gpd.GeoDataFrame, datetime.datetime | None]],
+    mission_name: str,
+    special_points: Sequence[Sequence[Any]] = (),
+) -> None:
+    """Write one MovingLines sheet per ``(sheet name, plan, takeoff time)``.
+
+    Names Excel does not allow are changed as :func:`_sheet_names` does.
+
+    ``special_points`` are rows for its sheet of annotations: label, type
+    (``drop_sonde``, ``free_form`` or ``polygon``), latitude, longitude,
+    sheet name, minutes after takeoff or None, and comment.
     """
     import xlsxwriter
 
-    wps = extract_waypoints(plan)
-    wp_names = generate_wp_names(
-        len(wps),
-        date=takeoff_time.date() if takeoff_time else None,
-    )
+    wb = xlsxwriter.Workbook(filepath, _BOOK_OPTIONS)
+    font = {"font_size": 12, "font_name": "Aptos Narrow"}
+    formats = {
+        "header": wb.add_format({
+            **font, "bold": True, "bg_color": "#4472C4", "font_color": "white"}),
+        "text": wb.add_format(font),
+        "date": wb.add_format({**font, "num_format": "yyyy-mm-dd"}),
+    }
+    for key, num_format in (
+        ("time", "hh:mm"), ("dec", "0.0"), ("dec2", "0.00"), ("int", "0"),
+    ):
+        formats[key] = wb.add_format({**font, "num_format": num_format})
+    sheets = _sheet_names([name for name, _, _ in flights])
+    for sheet, (_, plan, takeoff_time) in zip(sheets, flights, strict=True):
+        _write_working_sheet(
+            wb.add_worksheet(sheet), formats, plan, takeoff_time, mission_name)
+    if special_points:
+        ws = wb.add_worksheet("Special_points")
+        for col, header in enumerate(_SPECIAL_HEADERS):
+            ws.write(0, col, header, formats["header"])
+        for i, (label, kind, lat, lon, sheet, minutes, comment) in enumerate(
+                special_points, start=1):
+            clock = "" if minutes is None else f"{int(minutes // 60):02d}:{int(minutes % 60):02d}"
+            for col, value in enumerate(
+                    (label, kind, lat, lon, sheet, clock, "00:00", 0.0, comment, "", 0.0)):
+                ws.write(i, col, value, formats["text"])
+    wb.close()
 
-    # Compute UTC base (minutes from midnight)
-    if takeoff_time:
-        base_minutes = takeoff_time.hour * 60 + takeoff_time.minute + takeoff_time.second / 60.0
-    else:
-        base_minutes = 0.0
 
-    wb = xlsxwriter.Workbook(filepath, {"nan_inf_to_errors": True})
-    ws = wb.add_worksheet("Flight Plan")
+def _write_working_sheet(
+    ws: Any,
+    formats: dict[str, Any],
+    plan: gpd.GeoDataFrame,
+    takeoff_time: datetime.datetime | None,
+    mission_name: str,
+) -> None:
+    takeoff_time = _naive_utc(takeoff_time)
+    base_min = 0.0
+    if takeoff_time is not None:
+        base_min = (
+            takeoff_time.hour * 60 + takeoff_time.minute + takeoff_time.second / 60.0)
 
-    # Formats
-    hdr_fmt = wb.add_format({"bold": True, "bg_color": "#4472C4",
-                             "font_color": "white", "font_size": 12,
-                             "font_name": "Aptos Narrow"})
-    cell_fmt = wb.add_format({"font_size": 12, "font_name": "Aptos Narrow"})
-    time_fmt = wb.add_format({"font_size": 12, "font_name": "Aptos Narrow",
-                              "num_format": "hh:mm"})
-    dec_fmt = wb.add_format({"font_size": 12, "font_name": "Aptos Narrow",
-                             "num_format": "0.0"})
-    dec2_fmt = wb.add_format({"font_size": 12, "font_name": "Aptos Narrow",
-                              "num_format": "0.00"})
-    int_fmt = wb.add_format({"font_size": 12, "font_name": "Aptos Narrow",
-                             "num_format": "0"})
-
-    # Headers (matching MovingLines column order)
-    headers = [
-        "WP", "Lat [+-90]", "Lon [+-180]", "Speed [m/s]", "delayT [min]",
-        "Altitude [m]", "CumLegT [hh:mm]", "UTC [hh:mm]", "LocalT [hh:mm]",
-        "LegT [hh:mm]", "Dist [km]", "CumDist [km]", "Dist [Nmi]",
-        "CumDist [Nmi]", "Speed [kt]", "Altitude [kft]", "SZA [deg]",
-        "AZI [deg]", "Bearing [deg]", "ClimbT [min]", "Comments",
-        "WP names", "HdWind [kt]", "HdWind [m/s]",
-    ]
-    for col, h in enumerate(headers):
-        ws.write(0, col, h, hdr_fmt)
-
+    for col, header in enumerate(_WORKING_HEADERS):
+        ws.write(0, col, header, formats["header"])
     ws.freeze_panes(1, 0)
 
-    # Data rows
-    for idx, (_, wp) in enumerate(wps.iterrows()):
-        row = idx + 1
-        utc_min = base_minutes + wp["cum_time_min"]
-        local_offset_h = wp["lon"] / 15.0  # approximate local time
-        local_min = utc_min + local_offset_h * 60.0
+    rows = working_rows(plan)
+    names = generate_wp_names(
+        len(plan) + 1, date=takeoff_time.date() if takeoff_time else None)
+    cum_nm = 0.0
+    for i, row in enumerate(rows):
+        cum_nm += row["dist_nm"]
+        utc_min = base_min + row["elapsed_min"]
+        sza = azi = -9999.0
+        if takeoff_time is not None:
+            when = takeoff_time + datetime.timedelta(minutes=row["elapsed_min"])
+            sza = _compute_sza(row["lat"], row["lon"], when)
+            azi = _compute_solar_azimuth(row["lat"], row["lon"], when)
+        cells: list[tuple[Any, str]] = [
+            (i + 1, "int"),
+            (row["lat"], "text"),
+            (row["lon"], "text"),
+            (row["speed_kt"] * _KT_TO_MPS, "dec2"),
+            (row["delay_min"], "dec"),
+            (row["alt_ft"] * 0.3048, "dec"),
+            (_utc_fraction(row["elapsed_min"]), "time"),
+            (_utc_fraction(utc_min), "time"),
+            # Approximate local time, from longitude.
+            (_utc_fraction((utc_min + row["lon"] * 4.0) % 1440), "time"),
+            (_utc_fraction(row["leg_min"]), "time"),
+            (row["dist_nm"] * 1.852, "dec"),
+            (cum_nm * 1.852, "dec"),
+            (row["dist_nm"], "dec"),
+            (cum_nm, "dec"),
+            (row["speed_kt"], "dec"),
+            (row["alt_ft"] / 1000.0, "dec"),
+            (sza, "dec"),
+            (azi, "dec"),
+            (row["heading"], "dec"),
+            (0.0, "dec"),
+            (row["comment"], "text"),
+            (names[row["wp"]], "text"),
+            (row["headwind_kt"], "dec"),
+            (row["headwind_kt"] * _KT_TO_MPS, "dec"),
+            (" ", "text"),
+            (0.0, "dec"),
+        ]
+        for col, (value, style) in enumerate(cells):
+            ws.write(i + 1, col, value, formats[style])
 
-        # Compute SZA/AZI if we have a real takeoff time
-        if takeoff_time:
-            wp_dt = takeoff_time + datetime.timedelta(minutes=wp["cum_time_min"])
-            sza = _compute_sza(wp["lat"], wp["lon"], wp_dt)
-            azi = _compute_solar_azimuth(wp["lat"], wp["lon"], wp_dt)
-        else:
-            sza = -9999.0
-            azi = -9999.0
-
-        ws.write(row, 0, int(wp["wp"]), int_fmt)                   # WP
-        ws.write(row, 1, wp["lat"], cell_fmt)                      # Lat
-        ws.write(row, 2, wp["lon"], cell_fmt)                      # Lon
-        ws.write(row, 3, wp["speed_mps"], dec2_fmt)                # Speed m/s
-        ws.write(row, 4, 0, int_fmt)                               # delayT
-        ws.write(row, 5, wp["alt_m"] or 0, dec_fmt)                # Altitude m
-        ws.write(row, 6, _utc_fraction(wp["cum_time_min"]), time_fmt)  # CumLegT
-        ws.write(row, 7, _utc_fraction(utc_min), time_fmt)        # UTC
-        ws.write(row, 8, _utc_fraction(local_min % 1440), time_fmt)  # LocalT
-        ws.write(row, 9, _utc_fraction(wp["leg_time_min"]), time_fmt)  # LegT
-        ws.write(row, 10, wp["dist_km"], dec_fmt)                  # Dist km
-        ws.write(row, 11, wp["cum_dist_km"], dec_fmt)              # CumDist km
-        ws.write(row, 12, wp["dist_nm"], dec_fmt)                  # Dist Nmi
-        ws.write(row, 13, wp["cum_dist_nm"], dec_fmt)              # CumDist Nmi
-        ws.write(row, 14, wp["speed_kt"], dec_fmt)                 # Speed kt
-        ws.write(row, 15, wp["alt_kft"] or 0, dec_fmt)            # Altitude kft
-        ws.write(row, 16, sza, dec_fmt)                            # SZA
-        ws.write(row, 17, azi, dec_fmt)                            # AZI
-        ws.write(row, 18, wp["heading"], dec_fmt)                  # Bearing
-        ws.write(row, 19, 0.0, dec_fmt)                            # ClimbT
-        ws.write(row, 20, wp["segment_type"], cell_fmt)            # Comments
-        ws.write(row, 21, wp_names[idx] if idx < len(wp_names) else "", cell_fmt)  # WP names
-        hdwind_kt = wp["headwind_kt"]
-        hdwind_mps = (hdwind_kt * ureg.knot).m_as("meter/second")
-        ws.write(row, 22, hdwind_kt, dec_fmt)                      # HdWind kt
-        ws.write(row, 23, hdwind_mps, dec_fmt)                     # HdWind m/s
-
-    # Metadata cells (column W+ area, matching MovingLines)
-    meta_row = 0
-    date_str = (takeoff_time.strftime("%Y-%m-%d") if takeoff_time
-                else datetime.date.today().strftime("%Y-%m-%d"))
-    ws.write(meta_row, 24, date_str, cell_fmt)
-    ws.write(meta_row, 25, mission_name, cell_fmt)
-    ws.write(meta_row, 26, "Created with", cell_fmt)
-    ws.write(meta_row, 27, "hyplan", cell_fmt)
-
-    wb.close()
+    # MovingLines finds the flight date by looking for a date cell in row 1,
+    # and reads the campaign from the cell after it.
+    first = len(_WORKING_HEADERS)
+    date = takeoff_time.date() if takeoff_time else datetime.date.today()
+    ws.write_datetime(
+        0, first, datetime.datetime(date.year, date.month, date.day), formats["date"])
+    ws.set_column(first, first, 12)
+    ws.write(0, first + 1, mission_name, formats["text"])
+    ws.write(0, first + 2, "Created with", formats["text"])
+    ws.write(1, first + 2, "hyplan", formats["text"])
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +307,7 @@ def to_pilot_excel(
         plan: Flight plan GeoDataFrame from ``compute_flight_plan()``.
         filepath: Output ``.xlsx`` path.
         aircraft: Optional Aircraft object for metadata (type, tail number).
-        takeoff_time: UTC datetime of takeoff.
+        takeoff_time: Datetime of takeoff, in UTC unless it has a time zone.
         mission_name: Campaign / mission name.
         coord_format: Coordinate display format — one of
             ``'DD MM'``, ``'DD MM SS'``, ``'NDDD MM.SS'``.
@@ -195,6 +317,7 @@ def to_pilot_excel(
     """
     import xlsxwriter
 
+    takeoff_time = _naive_utc(takeoff_time)
     wps = extract_waypoints(plan)
     wp_names = generate_wp_names(
         len(wps),
@@ -206,7 +329,7 @@ def to_pilot_excel(
     else:
         base_minutes = 0.0
 
-    wb = xlsxwriter.Workbook(filepath, {"nan_inf_to_errors": True})
+    wb = xlsxwriter.Workbook(filepath, _BOOK_OPTIONS)
     ws = wb.add_worksheet("Pilots")
 
     # Title row

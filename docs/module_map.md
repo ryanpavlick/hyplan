@@ -176,6 +176,7 @@ across multiple days.
 
 * Plain-format exports: Excel, CSV (ForeFlight), KML, GPX, FMS
   (Honeywell), ER-2 nav file, ICARTT.
+* Briefings: PowerPoint (`to_pptx`) and Word (`to_docx`).
 * Plotting: Folium maps (`map_flight_lines`, `plot_isochrone`,
   `map_airspace`); Cartopy static figures (`plot_airspace_map`,
   `plot_isochrone_static`); altitude-trajectory profiles.
@@ -191,6 +192,14 @@ publication figures, or producing a campaign artifact.
 **Use it when:** organizing a multi-day or multi-flight survey
 into a coherent, version-controlled artifact.
 
+### Missions ([`hyplan/mission.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/mission.py), [`hyplan/moving_lines.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/moving_lines.py))
+
+* `Mission`: several flights on a shared clock, with positions, close
+  approaches and takeoff times set so that flights meet.
+* `read_moving_lines`: flights edited in Moving Lines.
+
+**Use it when:** more than one aircraft flies at once, or a plan was
+adjusted in Moving Lines.
 
 ### Internals
 
