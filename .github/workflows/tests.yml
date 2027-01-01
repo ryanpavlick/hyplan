@@ -23,7 +23,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
-          pip install -e ".[routing]"
+          pip install -e ".[planner]"
           # Pin numpy + pint to keep mypy stub behavior consistent
           # across the Python 3.10 / 3.11 / 3.12 matrix.  Without
           # these pins, pip resolves different versions per Python

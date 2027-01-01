@@ -387,7 +387,8 @@ def apply_calibration_to_profile(
         climb_pts, cruise_pts, descent_pts: TAS schedule breakpoints
             as ``(alt_ft, tas_kt)`` tuples.
         climb_profile_pts, descent_profile_pts: Vertical-profile
-            breakpoints as ``(alt_ft, fpm)`` tuples.
+            breakpoints as ``(alt_ft, fpm)`` tuples.  The sign of the
+            rate is dropped, and so are points below sea level.
         max_bank_deg: New maximum bank angle (degrees).  Other fields
             of the existing :class:`TurnModel` (load factor, per-phase
             bank angles) are preserved.  Passing ``None`` or ``nan``
@@ -418,9 +419,11 @@ def apply_calibration_to_profile(
         ])
 
     def _vp(pts: Sequence[tuple[float, float]]) -> VerticalProfile:
+        # per_bin gives descents a negative rate; profiles store magnitudes.
+        # Bins below sea level hold only bad altitude readings.
         return VerticalProfile(points=[
-            (float(a) * ureg.feet, float(v) * ureg.feet / ureg.minute)
-            for a, v in pts
+            (float(a) * ureg.feet, abs(float(v)) * ureg.feet / ureg.minute)
+            for a, v in pts if a >= 0
         ])
 
     overrides: dict[str, Any] = {}

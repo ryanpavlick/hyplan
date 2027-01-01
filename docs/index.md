@@ -35,6 +35,10 @@ tutorial
 
 api/flight_line
 api/waypoint
+api/maneuvers
+api/script
+api/planner
+api/lait
 api/flight_box
 api/pattern
 api/flight_patterns
@@ -95,6 +99,8 @@ api/airspace
 :caption: Mission management
 
 api/campaign
+api/mission
+api/moving_lines
 api/exports
 api/plotting
 ```

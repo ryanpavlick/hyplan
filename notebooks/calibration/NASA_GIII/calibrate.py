@@ -7,9 +7,8 @@ Source: NASA ASP archive at ``asp-archive.arc.nasa.gov/N520NA``
 ``data/NASA_GIII/`` and are loaded together by glob.
 
 Per-phase TAS schedule targets differ — climb anchored at SL with a
-rotation TAS, cruise restricted to FL250-FL400 (the typical operating
-band; below FL250 the cruise label is dominated by brief level-offs
-during step climbs), descent anchored at SL approach TAS.
+rotation TAS, cruise at 5,000 ft and FL250-FL400 (the typical
+operating band; fewer than 20 flights cruised at the levels between), descent anchored at SL approach TAS.
 
 Run from repo root::
 
@@ -51,7 +50,9 @@ TARGET_ALTS_FT = (0, 10000, 20000, 30000, 40000)
 # Per-phase schedule targets (used by main(); the notebook contract
 # uses TARGET_ALTS_FT for all three phases).
 CLIMB_TARGET_ALTS_FT = (10000, 20000, 30000, 40000)
-CRUISE_TARGET_ALTS_FT = (25000, 30000, 35000, 40000)
+# Low levels are included so that low flights do not get the high-altitude speed.
+# Each target has cruise data from at least 20 flights, except at the very top.
+CRUISE_TARGET_ALTS_FT = (5000, 25000, 30000, 35000, 40000)
 DESCENT_TARGET_ALTS_FT = (10000, 20000, 30000, 40000)
 
 # SL anchors for climb (rotation) and descent (final approach) — the

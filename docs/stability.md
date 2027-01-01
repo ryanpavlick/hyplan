@@ -62,6 +62,13 @@ continue to be refined as ADS-B calibration data becomes available.
 | `hyplan.instruments.MultiALSLidarRig` | Multi-lidar rig (G-LiHT dual VQ-480i reference); pitch/roll-tilt mount geometry, combined swath/density, multi-angle pair detection |
 | `hyplan.instruments.SidelookingRadar` | SAR sensor model (UAVSAR variants) |
 | `hyplan.instruments.FrameCamera` | Frame camera and multi-camera rig |
+| `hyplan.maneuvers` | Maneuver-by-maneuver flight builder |
+| `hyplan.script` | Flights written as steps, with places, variables and loops |
+| `hyplan.planner` | Flight planner inside a notebook |
+| `hyplan.lait` | Reads and writes Goddard Flight Planner (`.flt`) files |
+| `hyplan.mission` | Several flights on a shared clock |
+| `hyplan.moving_lines` | Reads Moving Lines workbooks |
+| `hyplan.exports.to_pptx`, `to_docx` | PowerPoint and Word briefings |
 | `hyplan.campaign` | Campaign management and airspace conflict detection |
 | `hyplan.aircraft.NASA_C20A` | NASA C-20A class — `calibration_status="inferred"` from `NASA_GIII`; type-certificate equivalence assumed |
 | `hyplan.aircraft.NASA_GIV` | NASA G-IV — `calibration_status="uncalibrated"` (manufacturer brochure only) |

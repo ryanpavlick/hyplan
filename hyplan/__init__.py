@@ -92,9 +92,9 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
     ".coverage": ("FlightBoxResult", "optimize_flight_box"),
     ".dubins3d": ("DubinsPath2D",),
     ".exports": (
-        "to_er2_csv", "to_excel", "to_foreflight_csv", "to_gpx",
+        "to_docx", "to_er2_csv", "to_excel", "to_foreflight_csv", "to_gpx",
         "to_honeywell_fms", "to_icartt", "to_kml", "to_pilot_excel",
-        "to_trackair", "to_txt",
+        "to_pptx", "to_trackair", "to_txt",
     ),
     ".flight_box": (
         "altitude_msl_for_pixel_size", "box_around_center_line",
@@ -129,6 +129,16 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "solve_release_for_target", "summarize_trajectories",
         "terminal_velocity_nrd41", "terminal_velocity_sippican_axctd",
     ),
+    ".lait": ("LaitFlight", "read_lait", "to_lait"),
+    ".maneuvers": ("FlightBuilder",),
+    ".mission": ("CloseApproach", "Mission", "MissionFlight"),
+    ".moving_lines": (
+        "MovingLinesAnnotation", "MovingLinesFlight", "MovingLinesPattern", "read_moving_lines",
+        "read_moving_lines_annotations", "read_moving_lines_pattern",
+    ),
+    # Not in __all__: it needs the planner extra, and "import *" must not.
+    ".planner.widget": ("Planner",),
+    ".script": ("FlightScript", "Place"),
     ".pattern": ("Pattern",),
     ".planning": (
         "PlanIssue", "compute_concentric_isochrones", "compute_flight_plan",
@@ -140,7 +150,8 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
     ".plotting": (
         "map_airspace", "map_flight_lines", "plot_airspace_map",
         "plot_altitude_trajectory", "plot_conflict_matrix",
-        "plot_flight_plan", "plot_isochrone_static", "plot_oceanic_tracks",
+        "plot_flight_plan", "plot_isochrone_static", "plot_mission_altitude",
+        "plot_mission_map", "plot_mission_sun", "plot_oceanic_tracks",
         "plot_vertical_profile", "terrain_profile_along_track",
     ),
     ".swath": (
@@ -222,6 +233,7 @@ if TYPE_CHECKING:
     from .coverage import FlightBoxResult, optimize_flight_box
     from .dubins3d import DubinsPath2D
     from .exports import (
+        to_docx,
         to_er2_csv,
         to_excel,
         to_foreflight_csv,
@@ -230,6 +242,7 @@ if TYPE_CHECKING:
         to_icartt,
         to_kml,
         to_pilot_excel,
+        to_pptx,
         to_trackair,
         to_txt,
     )
@@ -327,7 +340,19 @@ if TYPE_CHECKING:
         terminal_velocity_nrd41,
         terminal_velocity_sippican_axctd,
     )
+    from .lait import LaitFlight, read_lait, to_lait
+    from .maneuvers import FlightBuilder
+    from .mission import CloseApproach, Mission, MissionFlight
+    from .moving_lines import (
+        MovingLinesAnnotation,
+        MovingLinesFlight,
+        MovingLinesPattern,
+        read_moving_lines,
+        read_moving_lines_annotations,
+        read_moving_lines_pattern,
+    )
     from .pattern import Pattern
+    from .planner.widget import Planner as Planner
     from .planning import (
         PlanIssue,
         compute_concentric_isochrones,
@@ -351,10 +376,14 @@ if TYPE_CHECKING:
         plot_conflict_matrix,
         plot_flight_plan,
         plot_isochrone_static,
+        plot_mission_altitude,
+        plot_mission_map,
+        plot_mission_sun,
         plot_oceanic_tracks,
         plot_vertical_profile,
         terrain_profile_along_track,
     )
+    from .script import FlightScript, Place
     from .swath import (
         analyze_swath_gaps_overlaps,
         calculate_swath_widths,
@@ -462,6 +491,7 @@ __all__ = [
     "BAS_TwinOtter",
     # Campaign
     "Campaign",
+    "CloseApproach",
     "ConstantWindField",
     "ContiguityError",
     "DropsondePlan",
@@ -474,9 +504,11 @@ __all__ = [
     "FAATFRClient",
     # Flight geometry
     "FlightBoxResult",
+    "FlightBuilder",
     "FlightLine",
     "FlightPlanDBClient",
     "FlightPlanTrack",
+    "FlightScript",
     "FrameCamera",
     "GCAS_UV_Vis",
     "GFSWindField",
@@ -495,9 +527,15 @@ __all__ = [
     "KingAirA90",
     "KingAirB200",
     "LVISLens",
+    "LaitFlight",
     "LidarMount",
     "LineScanner",
     "MERRA2WindField",
+    "Mission",
+    "MissionFlight",
+    "MovingLinesAnnotation",
+    "MovingLinesFlight",
+    "MovingLinesPattern",
     "MultiALSLidarRig",
     "MultiCameraRig",
     "NASRAirspaceSource",
@@ -505,6 +543,7 @@ __all__ = [
     "OceanicTrack",
     "OpenAIPClient",
     "Pattern",
+    "Place",
     "PlanIssue",
     "PlannedSegment",
     "ProfilingLidar",
@@ -580,11 +619,18 @@ __all__ = [
     "plot_flight_plan",
     "plot_isochrone",
     "plot_isochrone_static",
+    "plot_mission_altitude",
+    "plot_mission_map",
+    "plot_mission_sun",
     "plot_oceanic_tracks",
     "plot_vertical_profile",
     "polygon",
     # Flight patterns
     "racetrack",
+    "read_lait",
+    "read_moving_lines",
+    "read_moving_lines_annotations",
+    "read_moving_lines_pattern",
     "register_sensor",
     "releases_along_flight_line",
     "rosette",
@@ -600,6 +646,7 @@ __all__ = [
     "terminal_velocity_nrd41",
     "terminal_velocity_sippican_axctd",
     "terrain_profile_along_track",
+    "to_docx",
     "to_er2_csv",
     # Exports
     "to_excel",
@@ -608,7 +655,9 @@ __all__ = [
     "to_honeywell_fms",
     "to_icartt",
     "to_kml",
+    "to_lait",
     "to_pilot_excel",
+    "to_pptx",
     "to_trackair",
     "to_txt",
     # Units

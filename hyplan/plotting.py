@@ -5,7 +5,9 @@ Provides Folium interactive maps (:func:`map_flight_lines`,
 (:func:`plot_airspace_map`), altitude profiles
 (:func:`plot_flight_plan`, :func:`plot_altitude_trajectory`,
 :func:`plot_vertical_profile`), conflict matrices
-(:func:`plot_conflict_matrix`), oceanic track maps
+(:func:`plot_conflict_matrix`), multi-aircraft missions
+(:func:`plot_mission_map`, :func:`plot_mission_altitude`,
+:func:`plot_mission_sun`), oceanic track maps
 (:func:`plot_oceanic_tracks`), and terrain profile extraction
 (:func:`terrain_profile_along_track`).
 
@@ -17,8 +19,9 @@ historical exception, :func:`hyplan.planning.isochrone.plot_isochrone`
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import folium
 import geopandas as gpd
@@ -26,13 +29,20 @@ import matplotlib.patheffects as _pe
 import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
+import pandas as pd
 
 from hyplan.aircraft import Aircraft
 from hyplan.airports import Airport
+from hyplan.exceptions import HyPlanValueError
 from hyplan.flight_line import FlightLine
 from hyplan.pattern import Pattern
 from hyplan.units import ureg
 from hyplan.waypoint import is_waypoint
+
+if TYPE_CHECKING:
+    from hyplan.mission import Mission
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "map_airspace",
@@ -42,6 +52,9 @@ __all__ = [
     "plot_conflict_matrix",
     "plot_flight_plan",
     "plot_isochrone_static",
+    "plot_mission_altitude",
+    "plot_mission_map",
+    "plot_mission_sun",
     "plot_oceanic_tracks",
     "plot_vertical_profile",
     "terrain_profile_along_track",
@@ -1290,3 +1303,228 @@ def plot_isochrone_static(
     ax.legend(loc="best")
     plt.tight_layout()
     return fig, ax
+
+
+# ---------------------------------------------------------------------------
+# Mission plots
+# ---------------------------------------------------------------------------
+
+# Checked for separation under common color-vision deficiencies, in this order.
+_FLIGHT_COLORS = (
+    "#257de0", "#f47230", "#00b894", "#f2a600",
+    "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
+)
+_INK, _MUTED = "#191919", "#666666"
+
+
+def _flight_style(i: int) -> dict[str, Any]:
+    """Color and dash for the i-th flight; dashes change after eight."""
+    dashes = ("-", "--", ":", "-.")
+    n = len(_FLIGHT_COLORS)
+    return {"color": _FLIGHT_COLORS[i % n], "linestyle": dashes[i // n % len(dashes)]}
+
+
+def _flight_legend(ax: Any, handles: list[Any]) -> None:
+    ax.legend(
+        handles=handles, loc="lower left", bbox_to_anchor=(0, 1.01), ncols=4,
+        frameon=False, fontsize=9, labelcolor=_INK, borderaxespad=0, handlelength=1.8)
+
+
+def _clock_axes(mission: Any, label: str) -> tuple[Any, Any]:
+    import datetime
+
+    import matplotlib.dates as mdates
+
+    if len(mission) == 0:
+        raise HyPlanValueError("The mission has no flights.")
+    fig, ax = plt.subplots(figsize=(10, 4.5), layout="constrained")
+    locator = mdates.AutoDateLocator(  # type: ignore[no-untyped-call]  # matplotlib stubs
+        tz=datetime.timezone.utc, minticks=4, maxticks=9)
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(
+        mdates.DateFormatter("%H:%M", tz=datetime.timezone.utc))  # type: ignore[no-untyped-call]  # matplotlib stubs
+    ax.set_xlabel(f"UTC, {min(f.takeoff_time for f in mission):%Y-%m-%d}", color=_MUTED)
+    ax.set_ylabel(label, color=_MUTED)
+    ax.grid(color="#e6e6e6", linewidth=0.6)
+    ax.set_axisbelow(True)
+    ax.tick_params(colors=_MUTED, length=0)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color("#bbbbbb")
+    return fig, ax
+
+
+def plot_mission_altitude(mission: Mission) -> tuple[Any, Any]:
+    """Plot altitude against UTC for every flight in a mission.
+
+    Returns:
+        Matplotlib Figure and Axes.
+    """
+    fig, ax = _clock_axes(mission, "Altitude (1000 ft)")
+    handles = []
+    for i, flight in enumerate(mission):
+        track = mission.track(flight.name)
+        handles += ax.plot(
+            track["time"], track["altitude_ft"] / 1000.0, linewidth=2, label=flight.name,
+            **_flight_style(i))
+    ax.set_ylim(bottom=0)
+    if len(mission) > 1:
+        _flight_legend(ax, handles)
+    return fig, ax
+
+
+def plot_mission_sun(mission: Mission) -> tuple[Any, Any]:
+    """Plot the sun's elevation at each aircraft against UTC.
+
+    Returns:
+        Matplotlib Figure and Axes.
+    """
+    from hyplan.sun import sunpos
+
+    fig, ax = _clock_axes(mission, "Sun elevation (degrees)")
+    handles = []
+    lowest = 0.0
+    for i, flight in enumerate(mission):
+        track = mission.track(flight.name, ureg.Quantity(5.0, "minute"))
+        elevation = [
+            90.0 - float(sunpos(pd.DatetimeIndex([row.time]), row.latitude, row.longitude)[1][0])
+            for row in track.itertuples()]
+        lowest = min(lowest, *elevation)
+        handles += ax.plot(
+            track["time"], elevation, linewidth=2, label=flight.name, **_flight_style(i))
+    if lowest < 0:
+        ax.axhline(0, color=_MUTED, linewidth=1)
+        ax.annotate(
+            "Horizon", (1, 0), xycoords=("axes fraction", "data"), xytext=(0, 3),
+            textcoords="offset points", ha="right", color=_MUTED, fontsize=9)
+    else:
+        ax.set_ylim(bottom=0)
+    if len(mission) > 1:
+        _flight_legend(ax, handles)
+    return fig, ax
+
+
+def plot_mission_map(
+    mission: Mission, basemap: bool = True, swaths: Any = None, study_area: Any = None,
+) -> tuple[Any, Any]:
+    """Map the track of every flight in a mission.  Flight lines are thicker.
+
+    Args:
+        mission: The flights.
+        basemap: Draw coastlines and borders with cartopy, which downloads
+            them the first time.  Without cartopy, or offline, the map is
+            drawn without them.
+        swaths: Polygons to shade as sensor coverage (longitude, latitude).
+        study_area: Polygon to outline (longitude, latitude).
+
+    Returns:
+        Matplotlib Figure and Axes.
+    """
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from matplotlib.ticker import MaxNLocator
+
+    if len(mission) == 0:
+        raise HyPlanValueError("The mission has no flights.")
+    # Plotted relative to a central longitude, so tracks can cross 180 degrees.
+    tracks = [f._knots for f in mission]
+    offsets = [
+        360.0 * round((tracks[0][0, 2] - t[0, 2]) / 360.0) for t in tracks]
+    lons = np.concatenate([t[:, 2] + d for t, d in zip(tracks, offsets, strict=True)])
+    lats = np.concatenate([t[:, 1] for t in tracks])
+    mid = float(lons.min() + lons.max()) / 2.0
+    half_x = max(float(np.ptp(lons)) * 0.56, 0.1)
+    half_y = max(float(np.ptp(lats)) * 0.56, 0.1)
+    center = float(lats.min() + lats.max()) / 2.0
+    stretch = 1.0 / max(float(np.cos(np.radians(center))), 0.1)
+    # Keep the frame between 1:1 and 2:1 on the ground.
+    half_y = max(half_y, half_x / stretch / 2.0)
+    half_x = max(half_x, half_y * stretch)
+    bottom, top = max(center - half_y, -90.0), min(center + half_y, 90.0)
+
+    def shift(x: Any) -> Any:
+        return (np.asarray(x) - mid + 180.0) % 360.0 - 180.0
+
+    def draw(with_base: bool) -> tuple[Any, Any]:
+        fig = plt.figure(figsize=(10, 6), layout="constrained")
+        if with_base:
+            import cartopy.crs as ccrs
+
+            crs = ccrs.PlateCarree(central_longitude=mid)
+            ax: Any = fig.add_subplot(projection=crs)
+            ax.set_extent([-half_x, half_x, bottom, top], crs=crs)
+            _isochrone_add_basemap(ax, scale="50m" if half_x > 0.5 else "10m")
+            grid = ax.gridlines(
+                crs=ccrs.PlateCarree(), draw_labels=["left", "bottom"],
+                color="#999999", linewidth=0.3)
+            grid.xlabel_style = grid.ylabel_style = {"color": _MUTED, "size": 9}
+        else:
+            ax = fig.add_subplot()
+            ax.set_xlim(-half_x, half_x)
+            ax.set_ylim(bottom, top)
+            ax.grid(color="#e6e6e6", linewidth=0.6)
+            ax.set_axisbelow(True)
+            ax.tick_params(colors=_MUTED, length=0, labelsize=9)
+            ticks = np.asarray(MaxNLocator(6).tick_values(mid - half_x, mid + half_x))
+            ticks = ticks[np.abs(ticks - mid) <= half_x]
+            ax.set_xticks(
+                ticks - mid, [f"{round((t + 180.0) % 360.0 - 180.0, 6):g}°" for t in ticks])
+            ax.yaxis.set_major_formatter(lambda y, _: f"{y:g}°")
+            for spine in ax.spines.values():
+                spine.set_color("#bbbbbb")
+        ax.set_aspect(stretch)
+
+        handles: list[Any] = []
+        if study_area is not None:
+            for ring in _exteriors(study_area):
+                ax.plot(shift(ring[:, 0]), ring[:, 1], color=_INK, linewidth=1, linestyle="--")
+            handles.append(Line2D([], [], color=_INK, linewidth=1, linestyle="--",
+                                  label="Study area"))
+        for swath in swaths if swaths is not None else ():
+            for ring in _exteriors(swath):
+                ax.fill(shift(ring[:, 0]), ring[:, 1], color="#555555", alpha=0.25, linewidth=0)
+        if swaths is not None and len(swaths):
+            handles.append(Patch(color="#555555", alpha=0.25, label="Sensor swath"))
+        names = []
+        surveys = False
+        # Earlier flights get wider lines, so lines flown twice both show.
+        widths = [4.0 + 3.0 * min(len(tracks) - 1 - i, 3) for i in range(len(tracks))]
+        for i, (flight, knots) in enumerate(zip(mission, tracks, strict=True)):
+            style = _flight_style(i)
+            x = knots[:, 2] + offsets[i] - mid
+            ax.plot(x, knots[:, 1], linewidth=1.5, **style)
+            for _, row in flight.plan.iterrows():
+                if row["segment_type"] == "flight_line":
+                    surveys = True
+                    xy = np.array(row["geometry"].coords)
+                    ax.plot(shift(xy[:, 0]), xy[:, 1], linewidth=widths[i],
+                            color=style["color"], solid_capstyle="butt")
+            ax.plot(x[0], knots[0, 1], marker="o", markersize=8, color=style["color"],
+                    markeredgecolor="white", markeredgewidth=1.5)
+            names.append(Line2D([], [], linewidth=2, label=flight.name, **style))
+        if len(names) > 1:
+            handles = names + handles
+        if surveys:
+            handles.append(Line2D([], [], color=_MUTED, linewidth=4, label="Flight line"))
+        handles.append(Line2D([], [], color=_MUTED, marker="o", markersize=7, linestyle="",
+                              markeredgecolor="white", label="Takeoff"))
+        _flight_legend(ax, handles)
+        fig.canvas.draw()  # cartopy fetches the coastlines here
+        return fig, ax
+
+    if basemap:
+        before = set(plt.get_fignums())
+        try:
+            return draw(True)
+        except Exception as e:  # cartopy missing, or its data cannot be downloaded
+            for number in set(plt.get_fignums()) - before:
+                plt.close(number)
+            logger.warning("Map drawn without coastlines: %s", e)
+    return draw(False)
+
+
+def _exteriors(shape: Any) -> list[npt.NDArray[np.float64]]:
+    """Outer rings of a polygon or multipolygon, as lon/lat arrays."""
+    return [
+        np.array(part.exterior.coords)[:, :2]
+        for part in getattr(shape, "geoms", [shape]) if part.geom_type == "Polygon"]

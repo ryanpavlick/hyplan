@@ -217,7 +217,8 @@ def main() -> None:
     print("\nCRUISE TAS bins:")
     print(cruise_tas.to_string(index=False))
 
-    cs = schedule_pts(cruise_tas, TARGET_ALTS_FT, n_min=200)
+    # Only two flights cruised above 20,000 ft, too few for a point there.
+    cs = schedule_pts(cruise_tas, [a for a in TARGET_ALTS_FT if a <= 15000], n_min=200)
     klms = schedule_pts(climb_tas, TARGET_ALTS_FT, n_min=200)
     ds = schedule_pts(desc_tas, TARGET_ALTS_FT, n_min=200)
     print(f"\nCruise TAS schedule: {cs}")

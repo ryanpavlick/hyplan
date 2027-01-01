@@ -7,7 +7,7 @@ import os
 
 import geopandas as gpd
 
-from ._common import extract_waypoints, generate_wp_names
+from ._common import _naive_utc, extract_waypoints, generate_wp_names
 
 __all__ = ["to_kml"]
 
@@ -35,6 +35,7 @@ def to_kml(
     import simplekml
 
     wps = extract_waypoints(plan)
+    takeoff_time = _naive_utc(takeoff_time)
     wp_names = generate_wp_names(
         len(wps),
         date=takeoff_time.date() if takeoff_time else None,

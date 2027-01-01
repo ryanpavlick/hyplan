@@ -15,7 +15,7 @@ from typing import Any
 import geopandas as gpd
 import numpy as np
 
-from ._common import extract_waypoints, generate_wp_names
+from ._common import _naive_utc, extract_waypoints, generate_wp_names
 
 __all__ = ["to_trackair", "to_txt"]
 
@@ -36,6 +36,7 @@ def to_txt(
         takeoff_time: Optional UTC takeoff time.
     """
     wps = extract_waypoints(plan)
+    takeoff_time = _naive_utc(takeoff_time)
     wp_names = generate_wp_names(
         len(wps),
         date=takeoff_time.date() if takeoff_time else None,

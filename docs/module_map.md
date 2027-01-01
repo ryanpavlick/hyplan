@@ -127,6 +127,9 @@ plan or isochrone; converting between airspeed conventions.
   spiral / sawtooth / polygon / glint-arc / coordinated-line
   geometries.  Generators in
   [hyplan/flight_patterns.py](hyplan/flight_patterns.py).
+* `FlightBuilder` — builds a flight from maneuvers (take off, turn,
+  climb, cruise climb, spiral) and works out the waypoints.  In
+  [hyplan/maneuvers.py](hyplan/maneuvers.py).
 
 **Use it when:** defining mission geometry; combining or
 modifying flight lines; building a multi-line survey or named
@@ -174,6 +177,7 @@ across multiple days.
 
 * Plain-format exports: Excel, CSV (ForeFlight), KML, GPX, FMS
   (Honeywell), ER-2 nav file, ICARTT.
+* Briefings: PowerPoint (`to_pptx`) and Word (`to_docx`).
 * Plotting: Folium maps (`map_flight_lines`, `plot_isochrone`,
   `map_airspace`); Cartopy static figures (`plot_airspace_map`,
   `plot_isochrone_static`); altitude-trajectory profiles.
@@ -188,6 +192,25 @@ publication figures, or producing a campaign artifact.
 
 **Use it when:** organizing a multi-day or multi-flight survey
 into a coherent, version-controlled artifact.
+
+### Notebook planner ([`hyplan/planner/`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/planner), [`hyplan/script.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/script.py))
+
+* `Planner`: plan flights on a map in a notebook.
+* `FlightScript`: the flight as steps, which the planner edits.
+* Inside `planner/`: `document.py` holds the plan, `edits.py` and `survey.py`
+  change it, `files.py` reads and writes files, `layers.py` and `weather.py`
+  draw the map, and `widget.py` connects them to the page in `static/`.
+
+**Use it when:** you would rather draw a flight than write it.
+
+### Missions ([`hyplan/mission.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/mission.py), [`hyplan/moving_lines.py`](https://github.com/ryanpavlick/hyplan/blob/main/hyplan/moving_lines.py))
+
+* `Mission`: several flights on a shared clock, with positions, close
+  approaches and takeoff times set so that flights meet.
+* `read_moving_lines`: flights edited in Moving Lines.
+
+**Use it when:** more than one aircraft flies at once, or a plan was
+adjusted in Moving Lines.
 
 ### Internals
 

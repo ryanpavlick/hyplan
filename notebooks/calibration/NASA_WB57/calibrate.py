@@ -15,8 +15,8 @@ Sources (both land in ``data/NASA_WB57/``):
   uniformly after load + ``trim_ground_taxi``.
 
 Per-phase TAS schedule targets — climb anchored at SL with rotation
-TAS, cruise restricted to FL500-FL620 (the typical operating band;
-below FL500 cruise-labeled bins are mostly transient level-offs),
+TAS, cruise from sea level to FL620 (the typical operating band is
+FL500-FL620; fewer than 20 flights cruised at FL300-FL350),
 descent anchored at SL approach TAS.
 
 Run from repo root::
@@ -60,7 +60,9 @@ TARGET_ALTS_FT = (0, 10000, 20000, 30000, 40000, 50000, 60000)
 
 # Per-phase schedule targets.
 CLIMB_TARGET_ALTS_FT = (10000, 20000, 30000, 40000, 50000, 60000)
-CRUISE_TARGET_ALTS_FT = (50000, 55000, 60000, 62000)
+# Low levels are included so that low flights do not get the high-altitude speed.
+# Each target has cruise data from at least 20 flights, except at the very top.
+CRUISE_TARGET_ALTS_FT = (0, 5000, 10000, 15000, 20000, 25000, 40000, 45000, 50000, 55000, 60000, 62000)
 DESCENT_TARGET_ALTS_FT = (10000, 20000, 30000, 40000, 50000, 60000)
 
 ROTATION_TAS_KT = 150

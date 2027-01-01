@@ -14,7 +14,8 @@
     "useful_payload_lb": 2900.0,
     "stall_speed_cas_kt": null,
     "descent_path_angle_max_deg": 6.0,
-    "climb_path_angle_max_deg": 6.0
+    "climb_path_angle_max_deg": 6.0,
+    "cruise_climb_rate_ft_per_hr": 280.0
   },
   "climb_schedule": {
     "type": "tas",
@@ -226,6 +227,14 @@
       "notes": "",
       "confidence": 0.8,
       "url": "https://www.nasa.gov/centers-and-facilities/armstrong/er-2/",
+      "doi": ""
+    },
+    {
+      "source_type": "iwg1",
+      "reference": "NASA 806 + 809 IWG1 flight logs, 2013-2026: pressure-altitude trend above 58,000 ft over at least 1.5 h of cruise, excluding the first 30 and last 15 min",
+      "notes": "cruise_climb_rate. Median of the 76 of 129 flights that climbed faster than 100 ft/h (interquartile range 194-421 ft/h). The other flights mostly held a constant level; the median over all 129 is 150 ft/h.",
+      "confidence": 0.6,
+      "url": "",
       "doi": ""
     }
   ]

@@ -16,6 +16,7 @@ T.S. Kelso.
 """
 
 import logging
+import math
 import os
 import shutil
 import time
@@ -32,6 +33,7 @@ import numpy.typing as npt
 import pandas as pd
 import pymap3d.vincenty
 import requests
+import shapely
 import simplekml
 from pyproj import Geod
 from shapely.geometry import LineString, Point, Polygon
@@ -446,6 +448,43 @@ def _segment_passes(
     return passes
 
 
+def _region_passes(
+    track: gpd.GeoDataFrame, region: Polygon, time_step_s: float,
+) -> list[gpd.GeoDataFrame]:
+    """Parts of a ground track that cross a region, one per pass.
+
+    The track is tested as line pieces between points, so a region that lies
+    between two points is found too.  A pass keeps only its points inside the
+    region, or, if there are fewer than two, the ones on either side as well.
+    """
+    lons = track["longitude"].to_numpy()
+    lats = track["latitude"].to_numpy()
+    points = np.column_stack([lons, lats])
+    pieces = shapely.linestrings(np.stack([points[:-1], points[1:]], axis=1))
+    gaps = track["timestamp"].diff().dt.total_seconds().to_numpy()[1:]
+    shapely.prepare(region)
+    crosses = (
+        shapely.intersects(region, pieces)
+        & (gaps > 0) & (gaps <= 2 * time_step_s)
+        & (np.abs(np.diff(lons)) <= 180.0)
+    )
+    inside = track.geometry.within(region).to_numpy()
+
+    passes = []
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], crosses.astype(int), [0]])))
+    for first, last in zip(edges[::2], edges[1::2], strict=True):
+        # Pieces first to last-1 join points first to last.
+        run = slice(first, last + 1)
+        times = track["timestamp"].iloc[run].values
+        for start, end in _segment_passes(lats[run], times, time_step_s, lons=lons[run]):
+            at = np.arange(first + start, first + end)
+            within = at[inside[at]]
+            if len(within) >= 2:
+                at = np.arange(within[0], within[-1] + 1)
+            passes.append(track.iloc[at])
+    return passes
+
+
 def compute_swath_footprint(
     ground_track_gdf: gpd.GeoDataFrame,
     swath_width_km: float | None = None,
@@ -572,7 +611,8 @@ def find_overpasses(
     Returns:
         GeoDataFrame with one row per overpass. Columns: satellite_name,
         norad_id, pass_start, pass_end, ascending, ground_track,
-        solar_zenith_at_center, is_usable.
+        solar_zenith_at_center, is_usable. A pass that crosses the region in
+        less than about two time steps also includes the points just outside.
     """
     if isinstance(satellite, str):
         satellite = get_satellite(satellite)
@@ -602,14 +642,20 @@ def find_overpasses(
     if coarse_track.empty:
         return _empty_overpass_gdf()
 
-    # Find coarse points within the buffered region
-    within_mask = coarse_track.geometry.within(search_region)
+    # A satellite moves several hundred km between coarse points, so a small
+    # region can lie between two of them: look half a step further out.
+    # Degrees of longitude are shorter away from the equator.
+    half_step_deg = 7.6 * coarse_step / 2.0 / 111.0
+    _, south, _, north = search_region.bounds
+    shrink = max(0.1, math.cos(math.radians(min(85.0, max(abs(south), abs(north))))))
+    within_mask = coarse_track.geometry.within(search_region.buffer(half_step_deg / shrink))
     if not within_mask.any():
         return _empty_overpass_gdf()
 
     # Identify time windows around candidate points
     candidate_times = coarse_track.loc[within_mask, "timestamp"].values
-    windows = _merge_time_windows(candidate_times, margin_s=coarse_step * 2)
+    # Each window needs at least two fine points, also for a long time step.
+    windows = _merge_time_windows(candidate_times, margin_s=max(coarse_step * 2, time_step_s))
 
     # Fine scan each window
     fine_tracks = []
@@ -627,25 +673,8 @@ def find_overpasses(
     fine_track = pd.concat(fine_tracks, ignore_index=True)
     fine_track = gpd.GeoDataFrame(fine_track, geometry="geometry", crs="EPSG:4326")
 
-    # Filter to points within the search region
-    within_fine = fine_track.geometry.within(search_region)
-    if not within_fine.any():
-        return _empty_overpass_gdf()
-
-    fine_track_in = fine_track.loc[within_fine].copy()
-
-    # Segment into individual passes
-    lats = fine_track_in["latitude"].values
-    lons = fine_track_in["longitude"].values
-    timestamps = fine_track_in["timestamp"].values
-    passes = _segment_passes(lats, timestamps, time_step_s, lons=lons)
-
     rows = []
-    for start, end in passes:
-        seg = fine_track_in.iloc[start:end]
-        if len(seg) < 2:
-            continue
-
+    for seg in _region_passes(fine_track, search_region, time_step_s):
         p_lats = seg["latitude"].values
         p_lons = seg["longitude"].values
         p_times = seg["timestamp"].values

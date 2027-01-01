@@ -9,7 +9,7 @@ Source: per-sortie IWG1 files split from the local
 ``data/NASA_GV/``.
 
 Per-phase TAS schedule targets — climb anchored at SL with rotation
-TAS, cruise restricted to FL410-FL510, descent anchored at SL
+TAS, cruise from sea level to FL510, descent anchored at SL
 approach TAS.
 
 Run from repo root::
@@ -48,7 +48,9 @@ MAX_PEAK_ALT_FT = 55000
 TARGET_ALTS_FT = (0, 10000, 20000, 30000, 40000, 50000)
 
 CLIMB_TARGET_ALTS_FT = (10000, 20000, 30000, 40000, 45000, 50000)
-CRUISE_TARGET_ALTS_FT = (41000, 45000, 47000, 49000, 51000)
+# Low levels are included so that low flights do not get the high-altitude speed.
+# Each target has cruise data from at least 20 flights, except at the very top.
+CRUISE_TARGET_ALTS_FT = (0, 5000, 10000, 20000, 30000, 35000, 41000, 45000, 47000, 49000, 51000)
 DESCENT_TARGET_ALTS_FT = (10000, 20000, 30000, 40000, 45000, 50000)
 
 ROTATION_TAS_KT = 150
@@ -168,7 +170,8 @@ def main() -> None:
     print("=" * 70)
     path = apply_calibration_to_profile(
         "nasa_gv",
-        service_ceiling_ft=int(round(ceiling / 1000) * 1000),
+        # These flights rarely went above 45,000 ft; the aircraft can reach 51,000 ft.
+        service_ceiling_ft=51000,
         approach_speed_kt=int(round(approach_kt)),
         climb_pts=climb_pts,
         cruise_pts=cruise_pts,

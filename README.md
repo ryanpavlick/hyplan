@@ -27,6 +27,8 @@ HyPlan helps scientists and engineers design remote sensing flight missions. It 
 
 - **Flight planning** — Define flight lines, generate multi-line coverage patterns, and compute complete mission plans with takeoff, transit, data collection, and landing segments
 - **Pattern workflows** — Build reusable racetrack, rosette, polygon, sawtooth, spiral, and glint-arc patterns as first-class objects that can be edited, serialized, re-planned, translated, rotated, or anchored relative to another waypoint
+- **Notebook planner** — Plan flights on a map inside Jupyter or VS Code: drag points, draw flight boxes, optimize the order of lines, check terrain and airspace, overlay forecasts, and export briefings and pilot files (`hyplan.Planner()`)
+- **Maneuver-based planning** — Describe a flight as steps (take off, turn left 90°, fly 200 km, cruise climb, spiral down) and let `FlightBuilder` work out the waypoints
 - **Flight optimization** — Automatically order flight lines with multi-day scheduling, endurance constraints, and refueling stops
 - **Wind-aware isochrones** — Compute reachability boundaries from a base airport given an aircraft, time budget, and wind field; supports refuel-extended reach with two-clock budget tracking, single-target spot checks, and multi-budget concentric contours; static (Cartopy) and interactive (Folium) plotters
 - **Sensor modeling** — Pre-configured NASA instruments (AVIRIS-3, AVIRIS-5, HyTES, HyTES-2, PRISM, MASTER, and more) with ground sample distance and swath calculations
@@ -86,6 +88,8 @@ HyPlan keeps the core install lightweight and gates niche features behind option
 | `phenology` | `earthaccess`, `xarray` | `hyplan.phenology` — MODIS NDVI/EVI/LAI/FPAR seasonality and transition dates (requires NASA Earthdata credentials) |
 | `adsb` | `traffic>=2.8` | `hyplan.aircraft.adsb` — fitting aircraft performance models from ADS-B surveillance data |
 | `planned` | `openpyxl`, `pdfplumber` | Parsing Green Card mission data cards (XLSX or PDF) and KML route files (used by the ER-2 calibration / planned-vs-flown workflow) |
+| `planner` | `anywidget` and the packages for its files | `Planner`, the flight planner inside a notebook |
+| `briefing` | `python-pptx`, `python-docx` | PowerPoint and Word briefings |
 | `routing` | `ortools>=9.10` | `optimize_route`, which searches for shorter multi-flight schedules than `greedy_optimize`; also used by `optimize_flight_box` |
 | `sun` | `sunposition` | Standalone sun-position cross-checks in the `glint_analysis` and `validation` notebooks (independent of `hyplan.sun`) |
 | `secrets` | `python-dotenv` | Loading API keys/tokens from `.env` files in tutorial notebooks |
@@ -107,7 +111,7 @@ EARTHDATA_TOKEN=your_token_here
 OPENAIP_API_KEY=your_key_here
 ```
 
-Google Earth Engine (required for `hyplan.clouds`) uses OAuth — run
+Google Earth Engine (only for MODIS cloud data in `hyplan.clouds`) uses OAuth — run
 `earthengine authenticate` once to store credentials locally.
 
 ---
@@ -257,6 +261,10 @@ gdf.to_file("glint_results.geojson", driver="GeoJSON")
 | `planning.isochrone` | Wind-aware reachability boundaries — direct, refuel-extended, concentric multi-budget; single-target spot checks |
 | `flight_patterns` | Flight pattern generators returning `Pattern` objects (racetrack, rosette, spiral, sawtooth, polygon, glint arc, coordinated line) |
 | `waypoint` | Waypoint class for flight planning with altitude, heading, and speed |
+| `planner` | Flight planner inside a notebook |
+| `script` | Flights written as steps, with places, variables and loops |
+| `mission` | Several aircraft on a shared clock: positions, close approaches, and takeoff times so that flights meet |
+| `moving_lines` | Read flights edited in Moving Lines |
 | `campaign` | Campaign manager for organizing free-standing lines and patterns, caching reference data, tracking revisions, and persisting plans |
 | | **Instruments** |
 | `instruments` | All sensor models — line scanners (AVIRIS-3, AVIRIS-5, HyTES, HyTES-2, PRISM, MASTER, etc.), LVIS lidar, ALS topographic lidar (RIEGL VQ-480 II) + multi-lidar rig (G-LiHT dual VQ-480i), profiling lidars (HSRL-2, HALO, CPL), AWP wind profiler, UAVSAR SAR, and frame cameras |
@@ -275,7 +283,7 @@ gdf.to_file("glint_results.geojson", driver="GeoJSON")
 | `airports` | Airport database with search, filtering, and runway data |
 | `airspace` | Airspace data from OpenAIP with flight line conflict detection |
 | `satellites` | Satellite overpass prediction and swath modeling |
-| `exports` | Export flight plans to Excel, KML, GPX, ForeFlight, Honeywell FMS, ER-2, ICARTT |
+| `exports` | Export flight plans to PowerPoint and Word briefings, Excel, KML, GPX, ForeFlight, Honeywell FMS, ER-2, ICARTT |
 | | **Utilities** |
 | `geometry` | Geospatial utilities (haversine, coordinate transforms, polygons) |
 | `units` | Unit conversions using Pint (meters, feet, knots, etc.) |

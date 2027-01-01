@@ -40,7 +40,7 @@ jobs:
       - name: Install verification deps
         run: |
           pip install --upgrade pip
-          pip install -e ".[routing]"
+          pip install -e ".[planner]"  # same as tests.yml
           pip install "numpy>=2.0,<2.3" "pint>=0.24,<0.26"
           pip install pytest pytest-cov ruff==0.15.12 mypy
       - name: Lint (ruff)

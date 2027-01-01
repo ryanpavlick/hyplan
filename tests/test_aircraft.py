@@ -128,6 +128,11 @@ class TestCasMachSchedule:
 # ---------------------------------------------------------------------------
 
 class TestVerticalProfile:
+    @pytest.mark.parametrize("rate", [-1500, 0, float("nan")])
+    def test_rate_must_be_positive(self, rate):
+        with pytest.raises(HyPlanValueError, match="positive"):
+            VerticalProfile(points=[(0 * ureg.feet, rate * ureg.feet / ureg.minute)])
+
     def test_constant_mode(self):
         vp = VerticalProfile(points=[
             (0 * ureg.feet, 2000 * ureg.feet / ureg.minute),

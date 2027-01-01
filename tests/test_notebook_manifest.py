@@ -15,6 +15,7 @@ the manifest with ``group: calibration`` and only execute on manual
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -79,3 +80,13 @@ def test_manifest_has_no_duplicates() -> None:
             dupes.append(n)
         seen.add(n)
     assert not dupes, f"Duplicate manifest entries: {dupes}"
+
+
+def test_release_checks_install_what_tests_install():
+    """release.yml repeats the checks of tests.yml, so it needs the same packages."""
+    found = [
+        re.findall(r'pip install (-e "[^"]+"|"numpy.*|pytest .*)',
+                   (REPO_ROOT / ".github" / "workflows" / name).read_text())
+        for name in ("tests.yml", "release.yml")]
+    assert found[0]
+    assert found[0] == found[1]

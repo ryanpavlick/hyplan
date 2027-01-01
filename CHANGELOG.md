@@ -31,6 +31,34 @@
 - `optimize_flight_box` covers an area with flight lines in the direction
   that takes the least flight time, counting turns, wind and transit.  It
   schedules with OR-Tools if installed, and greedily otherwise.
+- `FlightBuilder` builds a flight from maneuvers (`takeoff`, `turn`, `fly`,
+  `climb`, `cruise_climb_to`, `spiral`, `hold`, `land` and others), tracking
+  position, heading, altitude and wind, and works out the waypoints.
+- `read_lait` reads `.flt` and `.mflt` files from Leslie Lait's Goddard
+  Flight Planner and flies their maneuvers with a HyPlan aircraft, and
+  `to_lait` writes a flight plan as a `.flt` file.
+- Cruise climbs: a waypoint with `segment_type="cruise_climb"` starts a leg
+  that changes altitude evenly along its length.  `Aircraft` has a new
+  optional `cruise_climb_rate`, set for the ER-2 (280 ft/h, from IWG1 flight
+  logs).
+- `Planner`: a flight planner inside a notebook, with a map, maneuvers,
+  flight boxes that stay live, line ordering, several aircraft, map layers,
+  forecasts and file export.  Needs the new `planner` extra
+  (`pip install hyplan[planner]`).
+- `FlightScript` describes a flight as steps with named places, variables,
+  loops and conditions, and saves it as JSON.
+- `read_moving_lines_annotations` reads the marks in a Moving Lines workbook,
+  and `read_moving_lines_pattern` its pattern files.
+- `Mission` puts several flights on a shared clock.  It gives each
+  aircraft's position at any time, finds close approaches, and sets
+  takeoff times so that flights meet at a place (`meet`) or arrive at a
+  given time (`arrive_at`).
+- `read_moving_lines` reads flights from Moving Lines workbooks, and
+  `Mission.from_moving_lines` plans all of them.
+- `to_pptx` and `to_docx` write flight briefings with a map, altitude and
+  sun plots, waypoint tables, coverage and checks.  Need the new
+  `briefing` extra (`pip install hyplan[briefing]`).
+- `plot_mission_map`, `plot_mission_altitude` and `plot_mission_sun`.
 
 ### Changed
 
@@ -63,6 +91,35 @@
 
 ### Bug fixes
 
+- `find_overpasses` missed passes over regions smaller than the distance a
+  satellite moves in one coarse step (about 400 km), and passes with one
+  track point inside the region, or none.
+- Times with a time zone were not changed to UTC in the text, CSV, KML and
+  ICARTT exports.
+- `compute_flight_plan` ignored a speed set on a flight line.
+- `FlightLine` transforms such as `offset_along` and `reverse` keep the end
+  waypoint's own speed instead of copying the start waypoint's.
+- `to_excel` files did not work properly in Moving Lines.  Speed, distance
+  and time were one row too early, the last speed was 0, the date was text,
+  holds were missing, and headwind was counted twice.
+- Eight aircraft (`BAS_TwinOtter`, `DLR_HALO`, `FAAM_BAe146`, `NERC_DO228`,
+  `NOAA_GIV`, `NOAA_TwinOtter`, `NOAA_WP3D`, `SAFIRE_ATR42`) had negative
+  descent rates, so descents took negative time or vanished from the plan.
+  Their profiles were fitted again from the original flight data; the rates
+  are the same with the right sign.  Two rates below sea level, which came
+  from bad altitude readings, were removed.  `VerticalProfile` now refuses
+  rates that are not positive.
+- `NASA_GV`, `NASA_GIII`, `NASA_C20A`, `NASA_WB57`, `NASA_C130` and
+  `NASA_P3` used their high-altitude cruise speed at every height, for
+  example 454 kt at 3,000 ft for the G-V.  Their cruise schedules now start
+  at 0 or 5,000 ft, from the original flight data, so low-level legs take
+  longer than before.
+- `KingAir350` has its hand-checked speeds and vertical rates again; raw
+  fits had replaced them in 1.7.0.  The approach speed is 110 kt (was 162)
+  and cruise no longer drops to 203 kt at 25,000 ft.
+- `NOAA_WP3D` has an approach speed of 133 kt (was 216), and `NCAR_GV` a
+  service ceiling of 51,000 ft (was 45,100).  `SAFIRE_ATR42` no longer
+  slows down above 15,000 ft, which came from two flights.
 - A failed or corrupt DEM tile now raises `HyPlanRuntimeError` instead
   of being dropped and the incomplete DEM cached for reuse.  Previously
   merged DEMs are ignored and rebuilt from cached tiles.
@@ -83,6 +140,13 @@
 - Transits flown directly downwind no longer pick up needless turns.
   Rounding could rule out the direct path when the start and end headings
   both matched the wind direction, making the leg several times longer.
+- Legs that climb or descend in wind had the wrong cruise time, and
+  distances that did not add up to the leg.  Air distance and ground
+  distance were mixed; plans now use ground distance throughout.  Times in
+  a headwind go down and in a tailwind go up, and short legs in a tailwind
+  no longer pick up needless spirals.  Still-air plans do not change.
+- `DubinsPath2D` has `ground_length` and `air_distance_at`.  Its `length`
+  is still air distance.
 
 ### Docs
 

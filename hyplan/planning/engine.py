@@ -31,7 +31,12 @@ from ..winds.utils import (
     _resolve_track_hold_solution,
     _resolve_wind_uv,
 )
-from .segments import _direct_segment_record, process_flight_phase
+from .segments import (
+    LAID_OUT_LEGS,
+    _direct_segment_record,
+    _laid_out_record,
+    process_flight_phase,
+)
 from .validation import log_plan_issues
 
 if TYPE_CHECKING:
@@ -124,6 +129,9 @@ def compute_flight_plan(
       - "transit" for level flight,
       - "descent" for descending flight,
       - "flight_line" for dedicated flight line segments,
+      - "cruise_climb" for a leg departing a waypoint with
+        ``segment_type="cruise_climb"``: a straight leg that changes
+        altitude evenly from start to end,
       - "approach" for the terminal segment into the return airport, when the
         aircraft defines an ``approach_profile`` (otherwise the final
         descent to the runway is labeled "descent").
@@ -325,11 +333,24 @@ def compute_flight_plan(
             departing_is_pattern = (
                 is_waypoint(segment) and is_waypoint(end)
                 and segment.segment_type == "pattern"
-                and end.segment_type in ("pattern", "pattern_turn")
+                # "level_leg" ends a pattern added by FlightBuilder.
+                and end.segment_type in ("pattern", "pattern_turn", "level_leg")
             )
             if departing_is_pattern:
                 rec = _direct_segment_record(
                     start_wp, end_wp, aircraft, segment.segment_type,  # type: ignore[union-attr,arg-type]  # is_waypoint not a TypeGuard
+                    wind_speed=wind_speed, wind_direction=wind_direction,
+                    wind_source=wind_source, segment_time=_current_time(),
+                )
+                cumulative_minutes += rec["time_to_segment"]
+                records.append(rec)
+                continue
+
+            # Legs whose ground track and altitude profile are already fixed
+            # (cruise climbs, and everything FlightBuilder lays out).
+            if start_wp.segment_type in LAID_OUT_LEGS:
+                rec = _laid_out_record(
+                    start_wp, end_wp, aircraft,
                     wind_speed=wind_speed, wind_direction=wind_direction,
                     wind_source=wind_source, segment_time=_current_time(),
                 )
@@ -432,7 +453,9 @@ def _build_flight_line_record(
         )
     segment_distance = distances[-1]
 
-    fl_tas = aircraft.cruise_speed_at(segment.altitude_msl)
+    fl_tas = segment.waypoint1.speed
+    if fl_tas is None:
+        fl_tas = aircraft.cruise_speed_at(segment.altitude_msl)
     track_deg = segment.waypoint1.heading  # forward azimuth = desired track
 
     mid_idx = len(latitudes) // 2
@@ -524,7 +547,8 @@ def flag_below_min_safe_speed(
     For each row, the planned TAS is taken from the appropriate aircraft
     schedule at the segment's altitude:
 
-    * ``flight_line`` and ``loiter`` -> :meth:`Aircraft.cruise_speed_at`
+    * ``flight_line``, ``loiter``, ``cruise_climb`` and ``turn`` ->
+      :meth:`Aircraft.cruise_speed_at`
     * ``takeoff`` and ``climb`` -> :meth:`Aircraft.climb_speed_at`
     * ``descent`` and ``approach`` -> :meth:`Aircraft.descent_speed_at`
     * any other segment is skipped (no TAS-vs-altitude check applicable).
@@ -551,6 +575,8 @@ def flag_below_min_safe_speed(
     schedule_for = {
         "flight_line": aircraft.cruise_speed_at,
         "loiter":      aircraft.cruise_speed_at,
+        "cruise_climb": aircraft.cruise_speed_at,
+        "turn":        aircraft.cruise_speed_at,
         "takeoff":     aircraft.climb_speed_at,
         "climb":       aircraft.climb_speed_at,
         "descent":     aircraft.descent_speed_at,

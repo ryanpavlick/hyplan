@@ -44,7 +44,9 @@ list, e.g. `pip install hyplan[clouds,mag]`).
 | Extra | Pulls in | Enables |
 |-------|----------|---------|
 | `mag` | `geomag` | Magnetic-declination correction in [`hyplan.exports.to_pilot_excel`](api/exports.md) when `include_mag_heading=True`, and {func}`hyplan.geometry.true_to_magnetic`. |
-| `clouds` | `earthengine-api`, `seaborn` | The {mod}`hyplan.clouds` module — climatology and time-series cloud queries against Google Earth Engine. Requires a separately-authenticated GEE account. |
+| `clouds` | `earthengine-api` | The MODIS path of {mod}`hyplan.clouds`, through Google Earth Engine, which needs its own account. The default Open-Meteo path needs no extra and no account. |
+| `planner` | `anywidget`, `openpyxl`, `python-pptx`, `python-docx`, `cartopy`, `xarray`, `netcdf4`, `ortools` | {class}`hyplan.Planner <hyplan.planner.widget.Planner>`, the flight planner inside a notebook, with every file it can write. |
+| `briefing` | `python-pptx`, `python-docx` | {func}`hyplan.exports.to_pptx` and {func}`hyplan.exports.to_docx`. |
 | `routing` | `ortools` | {func}`hyplan.flight_optimizer.optimize_route`, a slower search that usually finds shorter schedules than `greedy_optimize`; also used by `optimize_flight_box`. |
 | `dev` | `pytest`, `pytest-cov`, `ruff`, `mypy` | The full test, lint, and type-check toolchain used in CI. Run `pytest --cov=hyplan` after installing. |
 

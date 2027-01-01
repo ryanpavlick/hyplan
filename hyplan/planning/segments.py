@@ -3,24 +3,34 @@
 from __future__ import annotations
 
 import datetime
+import itertools
+import logging
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pymap3d.vincenty
 from pint import Quantity
+from pyproj import Geod
 
 from ..aircraft import Aircraft
 from ..airports import Airport
+from ..exceptions import HyPlanValueError
 from ..flight_line import FlightLine
 from ..geometry import geodesic_midpoint
 from ..units import ureg
 from ..waypoint import Waypoint
-from ..winds.utils import _resolve_wind_factor
+from ..winds.utils import (
+    _resolve_wind_factor,
+    _resolve_wind_uv,
+    _track_hold_solution_from_uv,
+)
 
 if TYPE_CHECKING:
     from shapely.geometry import LineString
 
     from ..winds import WindField
+
+logger = logging.getLogger(__name__)
 
 
 def _bearing_between(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -96,6 +106,164 @@ def _direct_segment_record(
 
 
 _GRAVITY_MS2 = 9.80665
+
+_GEOD = Geod(ellps="WGS84")
+
+# Waypoint.segment_type values for legs that are flown exactly as laid out,
+# with no Dubins path, and the segment type each one gets in the plan.
+LAID_OUT_LEGS = {
+    "cruise_climb": "cruise_climb",
+    "level_leg": "transit",
+    "takeoff_leg": "takeoff",
+    "climb_leg": "climb",
+    "descent_leg": "descent",
+    "turn_arc": "turn",
+}
+
+
+def arc_end(
+    lat: float, lon: float, heading: float, radius_m: float, turn_deg: float,
+) -> tuple[float, float]:
+    """Point reached after turning *turn_deg* (positive = right) from *heading*."""
+    half = turn_deg / 2.0
+    chord = 2.0 * radius_m * np.sin(np.radians(abs(half)))
+    end_lon, end_lat, _ = _GEOD.fwd(lon, lat, heading + half, chord)
+    return float(end_lat), float(end_lon)
+
+
+def _arc_through(start_wp: Waypoint, end_wp: Waypoint) -> tuple[float, float]:
+    """Radius (m) and signed angle (deg) of the arc leaving *start_wp* on its heading."""
+    bearing, _, chord = _GEOD.inv(
+        start_wp.longitude, start_wp.latitude, end_wp.longitude, end_wp.latitude)
+    half = (bearing - start_wp.heading + 180.0) % 360.0 - 180.0
+    if abs(half) < 1e-6 or chord <= 0:
+        raise HyPlanValueError("A turn_arc leg must end to one side of its start heading.")
+    return chord / (2.0 * np.sin(np.radians(abs(half)))), 2.0 * half
+
+
+def _least_climb_minutes(
+    aircraft: Aircraft, start: Quantity, end: Quantity, length_m: float, tailwind: Quantity,
+    minutes: float,
+) -> float:
+    """Shortest time for a cruise climb; warns if the leg is too short for it.
+
+    *minutes* is how long the leg takes at cruise speed.
+    """
+    if end > start:
+        # Plan validation reports legs above the ceiling.
+        time, distance = aircraft._climb(
+            start, end, wind_along_track=tailwind, _allow_above_ceiling=True)
+    else:
+        time, distance = aircraft._descend(start, end, wind_along_track=tailwind)
+    # Allow a few percent, and small steps in a track being followed.
+    small = abs((end - start).m_as(ureg.foot)) <= 100.0
+    if not small and length_m < 0.95 * distance.m_as(ureg.meter) \
+            and minutes < 0.95 * time.m_as(ureg.minute):
+        logger.warning(
+            f"A cruise_climb leg from {start.m_as(ureg.foot):,.0f} to "
+            f"{end.m_as(ureg.foot):,.0f} ft needs about "
+            f"{distance.m_as(ureg.nautical_mile):.1f} nmi, but is only "
+            f"{length_m / 1852.0:.1f} nmi long. Make the leg longer or the "
+            "altitude change smaller.")
+    return float(time.m_as(ureg.minute))
+
+
+def _laid_out_record(
+    start_wp: Waypoint,
+    end_wp: Waypoint,
+    aircraft: Aircraft,
+    *,
+    wind_speed: Quantity | None = None,
+    wind_direction: float | None = None,
+    wind_source: WindField | None = None,
+    segment_time: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Record for a leg flown exactly along its given track (see LAID_OUT_LEGS).
+
+    The aircraft holds the ground track, so wind changes the time and heading
+    but not the path.  Climb and descent legs take the time the aircraft's
+    climb or descent profile gives, and a cruise climb takes at least that.
+    A cruise climb too steep for the aircraft logs a warning.
+    """
+    from shapely.geometry import LineString as _LineString
+
+    if start_wp.altitude_msl is None or end_wp.altitude_msl is None:
+        raise HyPlanValueError(
+            f"A {start_wp.segment_type} leg needs an altitude at both ends.")
+    leg = start_wp.segment_type
+    assert leg is not None
+    lat0, lon0 = start_wp.latitude, start_wp.longitude
+    lat1, lon1 = end_wp.latitude, end_wp.longitude
+    if leg == "turn_arc":
+        radius, turn = _arc_through(start_wp, end_wp)
+        length = radius * np.radians(abs(turn))
+        n = max(2, int(np.ceil(abs(turn) / 5.0)) + 1)
+        points = [arc_end(lat0, lon0, start_wp.heading, radius, turn * f)
+                  for f in np.linspace(0.0, 1.0, n)]
+        tracks = start_wp.heading + turn * (np.arange(n - 1) + 0.5) / (n - 1)
+        end_track = (start_wp.heading + turn) % 360.0
+        start_track = start_wp.heading
+    else:
+        start_track, back, length = _GEOD.inv(lon0, lat0, lon1, lat1)
+        end_track = (back + 180.0) % 360.0
+        n = max(2, int(length / 50_000.0) + 2)
+        mids = _GEOD.npts(lon0, lat0, lon1, lat1, n - 2) if n > 2 else []
+        points = [(lat0, lon0), *((lat, lon) for lon, lat in mids), (lat1, lon1)]
+        tracks = np.array([
+            _GEOD.inv(a[1], a[0], b[1], b[0])[0] if a != b else start_track
+            for a, b in itertools.pairwise(points)
+        ])
+    points[-1] = (lat1, lon1)
+
+    mid_lat, mid_lon = geodesic_midpoint(lat0, lon0, lat1, lon1) \
+        if length > 0 else (lat0, lon0)
+    mid_alt = (start_wp.altitude_msl + end_wp.altitude_msl) / 2.0
+    uv = _resolve_wind_uv(
+        mid_lat, mid_lon, mid_alt, segment_time,
+        wind_source, wind_speed, wind_direction) or (0.0, 0.0)
+    u, v = (ureg.Quantity(w, "meter/second") for w in uv)
+
+    alts = np.linspace(
+        start_wp.altitude_msl.m_as(ureg.meter), end_wp.altitude_msl.m_as(ureg.meter), n)
+    seconds = 0.0
+    solutions = []
+    for track, alt in zip(tracks, (alts[:-1] + alts[1:]) / 2.0, strict=True):
+        tas = start_wp.speed if start_wp.speed is not None \
+            else aircraft.cruise_speed_at(ureg.Quantity(alt, "meter"))
+        solution = _track_hold_solution_from_uv(tas, float(track), u, v)
+        solutions.append(solution)
+        seconds += length / (n - 1) / solution["groundspeed"].m_as("meter/second")
+    minutes = seconds / 60.0
+    if leg in ("takeoff_leg", "climb_leg", "descent_leg"):
+        solve = aircraft._descend if leg == "descent_leg" else aircraft._climb
+        minutes = solve(start_wp.altitude_msl, end_wp.altitude_msl)[0].m_as(ureg.minute)
+    alt_change = (end_wp.altitude_msl - start_wp.altitude_msl).m_as(ureg.foot)
+    if leg == "cruise_climb" and abs(alt_change) > 1.0:
+        minutes = max(minutes, _least_climb_minutes(
+            aircraft, start_wp.altitude_msl, end_wp.altitude_msl, length,
+            solutions[len(solutions) // 2]["alongtrack_wind"], minutes))
+
+    record = {
+        "geometry": _LineString([(lon, lat) for lat, lon in points]),
+        "start_lat": lat0, "start_lon": lon0,
+        "end_lat": lat1, "end_lon": lon1,
+        "start_altitude": start_wp.altitude_msl.m_as(ureg.foot),
+        "end_altitude": end_wp.altitude_msl.m_as(ureg.foot),
+        "start_heading": solutions[0]["heading_deg"] if leg != "turn_arc" else start_track,
+        "end_heading": solutions[-1]["heading_deg"] if leg != "turn_arc" else end_track,
+        "time_to_segment": minutes,
+        "segment_type": LAID_OUT_LEGS[leg],
+        "segment_name": f"{start_wp.name or 'WP'} to {end_wp.name or 'WP'}",
+        "distance": length / 1852.0,
+    }
+    if leg == "turn_arc" and abs(alt_change) > 1.0:
+        record["segment_type"] = "climb" if alt_change > 0 else "descent"
+    if leg != "turn_arc" and minutes > 0:
+        middle = solutions[len(solutions) // 2]
+        record["tailwind_kts"] = middle["alongtrack_wind"].m_as(ureg.knot)
+        record["crosswind_kts"] = middle["crosstrack_wind"].m_as(ureg.knot)
+        record["groundspeed_kts"] = record["distance"] / minutes * 60.0
+    return record
 
 
 _PHASE_SPEED_GETTER = {

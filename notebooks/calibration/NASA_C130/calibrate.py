@@ -9,8 +9,8 @@ Source: per-sortie IWG1 files split from the local
 ``data/NASA_C130/`` (prefix ``n436_*.txt`` / ``n439_*.txt``).
 
 Per-phase TAS schedule targets — climb anchored at SL with rotation
-TAS, cruise restricted to FL200-FL280 (the typical operating band;
-below FL200 cruise-labeled bins are mostly transient level-offs),
+TAS, cruise from sea level to FL280 (the typical operating band is
+FL200-FL280),
 descent anchored at SL approach TAS.
 
 Run from repo root::
@@ -51,7 +51,9 @@ MAX_PEAK_ALT_FT = 35000
 TARGET_ALTS_FT = (0, 5000, 10000, 15000, 20000, 25000, 28000)
 
 CLIMB_TARGET_ALTS_FT = (5000, 10000, 15000, 20000, 25000, 28000)
-CRUISE_TARGET_ALTS_FT = (20000, 25000, 28000)
+# Low levels are included so that low flights do not get the high-altitude speed.
+# Each target has cruise data from at least 20 flights, except at the very top.
+CRUISE_TARGET_ALTS_FT = (0, 5000, 10000, 15000, 20000, 25000, 28000)
 DESCENT_TARGET_ALTS_FT = (5000, 10000, 15000, 20000, 25000, 28000)
 
 ROTATION_TAS_KT = 110

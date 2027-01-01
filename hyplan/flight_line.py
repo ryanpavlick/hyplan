@@ -99,7 +99,8 @@ class FlightLine:
     def _from_geometry(self, geometry: LineString, site_name: str | None = None) -> FlightLine:
         """Create a new FlightLine from a LineString, inheriting metadata.
 
-        Altitude, speed, and segment_type propagate from the source.
+        Altitude propagates from the source.  Speed and segment_type describe
+        the leg that departs a waypoint, so each end keeps its own.
         Delay is reset to None (loiter is specific to a geographic point).
         """
         _validate_linestring(geometry)
@@ -123,8 +124,8 @@ class FlightLine:
             heading=(float(az21) + 180.0) % 360.0,
             altitude_msl=self.altitude_msl,
             name=f"{site_name}_end" if site_name else f"{self.site_name}_end" if self.site_name else "end",
-            speed=self._waypoint1.speed,
-            segment_type=self._waypoint1.segment_type,
+            speed=self._waypoint2.speed,
+            segment_type=self._waypoint2.segment_type,
         )
         return FlightLine(
             waypoint1=wp1, waypoint2=wp2,

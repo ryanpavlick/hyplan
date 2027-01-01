@@ -81,7 +81,7 @@ def _to_utc_datetimes(dt: Any) -> list[datetime]:
             dt = dt.tz_localize("UTC")
         else:
             dt = dt.tz_convert("UTC")
-        return [d.to_pydatetime() for d in dt]
+        return [d.to_pydatetime() for d in dt.floor("us")]
 
     if isinstance(dt, (list, tuple, np.ndarray)):
         out = []

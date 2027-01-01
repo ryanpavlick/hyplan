@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "wheel", "setuptools-scm>=8"]
+requires = ["setuptools>=77", "wheel", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "Planning software for airborne remote sensing science campaigns"
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE.md", "NOTICE.md", "hyplan/planner/static/LICENSES.txt"]
 requires-python = ">=3.10"
 authors = [
     {name = "Ryan Pavlick", email = "ryan.p.pavlick@nasa.gov"},
@@ -55,6 +56,11 @@ phenology = ["earthaccess", "xarray"]
 winds = ["xarray", "netcdf4", "earthaccess", "pydap", "cfgrib"]
 adsb = ["traffic>=2.8"]
 planned = ["openpyxl", "pdfplumber"]
+# PowerPoint and Word briefings (hyplan.exports.to_pptx, to_docx).
+briefing = ["python-pptx", "python-docx"]
+# The notebook flight planner (hyplan.Planner), with the files it opens,
+# writes and draws.
+planner = ["anywidget>=0.9", "openpyxl", "python-pptx", "python-docx", "cartopy", "xarray", "netcdf4", "ortools>=9.10"]
 # Whole-schedule route optimization (hyplan.optimize_route).
 routing = ["ortools>=9.10"]
 # Cartopy-backed static plotting (hyplan.plotting lazy-imports cartopy
@@ -69,7 +75,7 @@ secrets = ["python-dotenv"]
 dev = ["pytest", "pytest-cov", "ruff", "mypy"]
 # Docs build tooling — installed by docs.yml. Keep in sync with the
 # `pip install` step there until both are replaced by `pip install -e .[docs]`.
-docs = ["sphinx>=7", "myst-nb", "furo", "sphinx-autodoc-typehints"]
+docs = ["sphinx>=7", "myst-nb", "furo", "sphinx-autodoc-typehints", "anywidget>=0.9"]
 # Notebook execution tooling only — papermill / ipykernel / jupyter /
 # nbconvert. Does NOT include science-stack extras any individual
 # notebook might need (winds, clouds, mag, planned, ...); those are
@@ -86,11 +92,8 @@ Issues = "https://github.com/ryanpavlick/hyplan/issues"
 [tool.setuptools.packages.find]
 include = ["hyplan*"]
 
-[tool.setuptools]
-license-files = ["LICENSE.md"]
-
 [tool.setuptools.package-data]
-hyplan = ["py.typed", "data/*.geojson", "data/*.bsp", "data/aircraft/*.json"]
+hyplan = ["py.typed", "data/*.geojson", "data/*.bsp", "data/aircraft/*.json", "planner/static/*"]
 
 [tool.setuptools_scm]
 version_file = "hyplan/_version.py"
