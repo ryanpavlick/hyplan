@@ -17,6 +17,7 @@ historical exception, :func:`hyplan.planning.isochrone.plot_isochrone`
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import folium
@@ -103,7 +104,7 @@ def map_flight_lines(
 
 
         # Add the polyline for the flight line.
-        folium.PolyLine(  # type: ignore[no-untyped-call]  # folium has no stubs
+        folium.PolyLine(
             locations=coords,
             color=line_color,
             weight=line_weight,
@@ -881,6 +882,12 @@ def plot_oceanic_tracks(
     return fig, ax
 
 
+def _airspace_style(color: str) -> Callable[[Any], dict[str, Any]]:
+    """Folium style function for an airspace polygon of the given color."""
+    style = {"fillColor": color, "color": color, "weight": 1.5, "fillOpacity": 0.2}
+    return lambda _feature: dict(style)
+
+
 def map_airspace(
     airspaces: list[Any],
     flight_lines: list[Any] | None = None,
@@ -953,10 +960,7 @@ def map_airspace(
         geojson = mapping(a.geometry)
         folium.GeoJson(
             geojson,
-            style_function=lambda _, c=color: {
-                "fillColor": c, "color": c,
-                "weight": 1.5, "fillOpacity": 0.2,
-            },
+            style_function=_airspace_style(color),
             tooltip=folium.Tooltip(tooltip_text),
         ).add_to(layer_groups[group_name])
 
@@ -991,7 +995,7 @@ def map_airspace(
             else:
                 color, dash = "green", None
 
-            folium.PolyLine(  # type: ignore[no-untyped-call]  # folium has no stubs
+            folium.PolyLine(
                 coords, color=color, weight=3,
                 dash_array=dash,
                 tooltip=fl.site_name,

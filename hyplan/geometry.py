@@ -53,8 +53,9 @@ def wrap_to_180(lon: float | np.ndarray[Any, np.dtype[Any]]) -> float | np.ndarr
     Returns:
         numpy.ndarray or float: Angle(s) wrapped to [-180, 180).
     """
-    lon = np.mod(np.array(lon) + 180.0, 360.0) - 180.0
-    return np.squeeze(lon)
+    wrapped: np.ndarray[Any, np.dtype[Any]] = np.squeeze(
+        np.mod(np.array(lon) + 180.0, 360.0) - 180.0)
+    return wrapped
 
 
 def wrap_to_360(angle: float | np.ndarray[Any, np.dtype[Any]]) -> np.ndarray[Any, np.dtype[Any]]:
