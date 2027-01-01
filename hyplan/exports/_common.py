@@ -20,11 +20,19 @@ from ..units import ureg
 __all__ = [
     "_compute_solar_azimuth",
     "_compute_sza",
+    "_naive_utc",
     "_safe_float",
     "_utc_fraction",
     "extract_waypoints",
     "generate_wp_names",
 ]
+
+
+def _naive_utc(time: datetime.datetime | None) -> datetime.datetime | None:
+    """The time in UTC without a time zone; times without one are UTC already."""
+    if time is None or time.tzinfo is None:
+        return time
+    return time.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 
 
 def extract_waypoints(plan: gpd.GeoDataFrame) -> pd.DataFrame:

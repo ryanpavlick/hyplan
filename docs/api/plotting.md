@@ -19,6 +19,14 @@ and flight lines.
 .. autofunction:: hyplan.plotting.plot_vertical_profile
 ```
 
+## Mission visualization
+
+```{eval-rst}
+.. autofunction:: hyplan.plotting.plot_mission_map
+.. autofunction:: hyplan.plotting.plot_mission_altitude
+.. autofunction:: hyplan.plotting.plot_mission_sun
+```
+
 ## Airspace visualization
 
 ```{eval-rst}

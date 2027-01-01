@@ -96,6 +96,8 @@ api/airspace
 :caption: Mission management
 
 api/campaign
+api/mission
+api/moving_lines
 api/exports
 api/plotting
 ```

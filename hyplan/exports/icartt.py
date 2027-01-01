@@ -11,7 +11,7 @@ import datetime
 
 import geopandas as gpd
 
-from ._common import _compute_sza, extract_waypoints
+from ._common import _compute_sza, _naive_utc, extract_waypoints
 
 __all__ = ["to_icartt"]
 
@@ -53,14 +53,10 @@ def to_icartt(
         special_comments: Additional special comment lines.
         normal_comments: Additional normal comment lines.
     """
+    takeoff_time = _naive_utc(takeoff_time)
     if flight_date is None:
         if takeoff_time is not None:
-            utc_takeoff = (
-                takeoff_time.astimezone(datetime.timezone.utc)
-                if takeoff_time.tzinfo is not None
-                else takeoff_time
-            )
-            flight_date = utc_takeoff.date()
+            flight_date = takeoff_time.date()
         else:
             flight_date = datetime.date.today()
     today = datetime.date.today()

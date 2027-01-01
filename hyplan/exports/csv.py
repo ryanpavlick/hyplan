@@ -13,7 +13,7 @@ import os
 import geopandas as gpd
 
 from ..geometry import dd_to_foreflight_oneline, dd_to_nddmm
-from ._common import extract_waypoints, generate_wp_names
+from ._common import _naive_utc, extract_waypoints, generate_wp_names
 
 __all__ = ["to_er2_csv", "to_foreflight_csv", "to_honeywell_fms"]
 
@@ -42,6 +42,7 @@ def to_foreflight_csv(
             companion file.
     """
     wps = extract_waypoints(plan)
+    takeoff_time = _naive_utc(takeoff_time)
     wp_names = generate_wp_names(
         len(wps),
         date=takeoff_time.date() if takeoff_time else None,
@@ -94,6 +95,7 @@ def to_honeywell_fms(
         takeoff_time: Optional UTC takeoff time (used for waypoint naming).
     """
     wps = extract_waypoints(plan)
+    takeoff_time = _naive_utc(takeoff_time)
     wp_names = generate_wp_names(
         len(wps),
         date=takeoff_time.date() if takeoff_time else None,
@@ -137,6 +139,7 @@ def to_er2_csv(
         takeoff_time: Optional UTC takeoff time.
     """
     wps = extract_waypoints(plan)
+    takeoff_time = _naive_utc(takeoff_time)
     wp_names = generate_wp_names(
         len(wps),
         date=takeoff_time.date() if takeoff_time else None,

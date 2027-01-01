@@ -63,6 +63,9 @@ continue to be refined as ADS-B calibration data becomes available.
 | `hyplan.instruments.SidelookingRadar` | SAR sensor model (UAVSAR variants) |
 | `hyplan.instruments.FrameCamera` | Frame camera and multi-camera rig |
 | `hyplan.maneuvers` | Maneuver-by-maneuver flight builder |
+| `hyplan.mission` | Several flights on a shared clock |
+| `hyplan.moving_lines` | Reads Moving Lines workbooks |
+| `hyplan.exports.to_pptx`, `to_docx` | PowerPoint and Word briefings |
 | `hyplan.campaign` | Campaign management and airspace conflict detection |
 | `hyplan.aircraft.NASA_C20A` | NASA C-20A class — `calibration_status="inferred"` from `NASA_GIII`; type-certificate equivalence assumed |
 | `hyplan.aircraft.NASA_GIV` | NASA G-IV — `calibration_status="uncalibrated"` (manufacturer brochure only) |
