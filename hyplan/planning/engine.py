@@ -432,7 +432,9 @@ def _build_flight_line_record(
         )
     segment_distance = distances[-1]
 
-    fl_tas = aircraft.cruise_speed_at(segment.altitude_msl)
+    fl_tas = segment.waypoint1.speed
+    if fl_tas is None:
+        fl_tas = aircraft.cruise_speed_at(segment.altitude_msl)
     track_deg = segment.waypoint1.heading  # forward azimuth = desired track
 
     mid_idx = len(latitudes) // 2

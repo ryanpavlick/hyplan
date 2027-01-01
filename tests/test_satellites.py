@@ -649,6 +649,50 @@ class TestFindOverpasses:
                                   time_step_s=30.0)
             assert isinstance(gdf, gpd.GeoDataFrame)
 
+    def test_small_region_between_coarse_steps(self):
+        """Every pass over a small region is found, wherever the coarse scan happens to sample."""
+        sat_obj, iss_info = self._setup_mocked_overpass()
+        start, end = datetime(2024, 6, 18, 13), datetime(2024, 6, 18, 15)
+        with patch("hyplan.satellites.fetch_tle", return_value=sat_obj):
+            track = compute_ground_track(iss_info, start, end, time_step_s=10.0)
+            low = track[track["latitude"].abs() < 45].iloc[25:-25:25]
+            for lat, lon in zip(low["latitude"], low["longitude"], strict=True):
+                if abs(lon) > 178:
+                    continue
+                region = Polygon([(lon - .2, lat - .2), (lon - .2, lat + .2),
+                                  (lon + .2, lat + .2), (lon + .2, lat - .2)])
+                assert len(find_overpasses(iss_info, region, start, end)) >= 1, (lat, lon)
+
+    @pytest.mark.parametrize("swath_km", [0.5, 30.0])
+    def test_small_region_has_the_same_passes_at_any_step(self, swath_km):
+        """Passes with one track point in the region, or none, count too."""
+        sat_obj = _make_earth_satellite()
+        iss = SatelliteInfo("ISS (ZARYA)", 25544, swath_width_km=swath_km, max_sza=90.0)
+        start, end = datetime(2024, 6, 18), datetime(2024, 6, 22)
+        total = 0
+        with patch("hyplan.satellites.fetch_tle", return_value=sat_obj):
+            for lon, lat in [(-118.0, 34.0), (20.0, 10.0), (5.0, 48.0)]:
+                region = Point(lon, lat).buffer(0.5)
+                coarse, fine = (
+                    find_overpasses(iss, region, start, end, time_step_s=step)
+                    for step in (10.0, 1.0))
+                assert len(coarse) == len(fine)
+                for a, b in zip(coarse["pass_start"], fine["pass_start"], strict=True):
+                    assert abs((a - b).total_seconds()) <= 10.0
+                assert all(line.intersects(region.buffer(swath_km / 222.0))
+                           for line in coarse["ground_track"])
+                total += len(coarse)
+        assert total >= 2
+
+    def test_time_step_of_several_minutes(self):
+        """A long step must still give each search window two points."""
+        start = datetime(2024, 6, 18, 12, 0, 0)
+        with patch("hyplan.satellites.fetch_tle", return_value=_make_earth_satellite()):
+            found = find_overpasses(
+                SatelliteInfo("ISS", 25544, swath_width_km=30.0), Point(20.0, 10.0).buffer(0.5),
+                start, start + timedelta(days=8), time_step_s=300.0)
+        assert (found["pass_duration_s"] >= 300.0).all()
+
     def test_find_overpasses_by_name(self):
         """Test that find_overpasses accepts a string satellite name."""
         sat_obj = _make_earth_satellite()
