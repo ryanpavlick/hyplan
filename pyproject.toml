@@ -197,6 +197,9 @@ python_version = "3.10"
 # specific Any-returns we accept.
 strict = true
 ignore_missing_imports = true
+# folium has type hints from 1.0, which needs Python 3.11+; Python 3.10 still
+# gets the untyped 0.20, so an inline ignore can't suit both.
+untyped_calls_exclude = ["folium"]
 # pint's stubs vary across versions (newer numpy stub interactions
 # return PlainQuantity[Any] rather than the alias Quantity, breaking
 # assignment/arg-type/return-value checks across the codebase).

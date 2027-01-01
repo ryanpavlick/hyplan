@@ -221,6 +221,7 @@ def _timestamps_to_seconds(
     """Convert a numpy array of timestamps to float seconds from epoch."""
     if np.issubdtype(timestamps.dtype, np.datetime64):
         epoch = np.datetime64(0, "s")
-        return (timestamps - epoch) / np.timedelta64(1, "s")
+        seconds: npt.NDArray[np.floating[Any]] = (timestamps - epoch) / np.timedelta64(1, "s")
+        return seconds
     # Already numeric (e.g. from pandas .values on a numeric column)
     return timestamps.astype(float)

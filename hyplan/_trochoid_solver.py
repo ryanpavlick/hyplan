@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 
-def _mod2pi(angle: "float | np.floating | np.ndarray[Any, np.dtype[Any]]") -> "float | np.floating | np.ndarray[Any, np.dtype[Any]]":
+def _mod2pi(angle: float) -> float:
     return angle % (2.0 * math.pi)
 
 
