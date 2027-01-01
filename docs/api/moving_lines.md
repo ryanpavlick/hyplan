@@ -35,7 +35,9 @@ What does not survive the round trip:
 The files follow the layout in Moving Lines' source code. They have not been
 tested with the program itself.
 
-`read_moving_lines_annotations` reads the points and areas marked on the map.
+`read_moving_lines_annotations` reads the points and areas marked on the map,
+and `read_moving_lines_pattern` reads the `.flt` pattern files of its "flight
+modules" (they share an ending with Goddard flights, but are a different format).
 A mark without a time has an empty `CumLegT` cell.
 
 ```{eval-rst}
@@ -43,4 +45,5 @@ A mark without a time has an empty `CumLegT` cell.
 .. autoclass:: hyplan.moving_lines.MovingLinesFlight
    :members:
 .. autofunction:: hyplan.moving_lines.read_moving_lines_annotations
+.. autofunction:: hyplan.moving_lines.read_moving_lines_pattern
 ```

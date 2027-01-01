@@ -36,6 +36,7 @@ tutorial
 api/flight_line
 api/waypoint
 api/maneuvers
+api/script
 api/flight_box
 api/pattern
 api/flight_patterns
