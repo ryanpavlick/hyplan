@@ -12,7 +12,7 @@ Source: per-sortie IWG1 files under ``data/NASA_P3/``:
   * ``n426_*.txt`` — NASA ASP archive (``asp-archive.arc.nasa.gov/N426NA``).
 
 Per-phase TAS schedule targets — climb anchored at SL with rotation
-TAS, cruise restricted to FL150-FL280 (typical operating band),
+TAS, cruise from sea level to FL280,
 descent anchored at SL approach TAS.
 
 Run from repo root::
@@ -53,7 +53,9 @@ MAX_PEAK_ALT_FT = 32000  # P-3 brochure ceiling; sorties peaking above
 TARGET_ALTS_FT = (0, 5000, 10000, 15000, 20000, 25000)
 
 CLIMB_TARGET_ALTS_FT = (5000, 10000, 15000, 20000, 25000)
-CRUISE_TARGET_ALTS_FT = (15000, 20000, 25000, 28000)
+# Low levels are included so that low flights do not get the high-altitude speed.
+# Each target has cruise data from at least 20 flights, except at the very top.
+CRUISE_TARGET_ALTS_FT = (0, 5000, 10000, 15000, 20000, 25000, 28000)
 DESCENT_TARGET_ALTS_FT = (5000, 10000, 15000, 20000, 25000)
 
 ROTATION_TAS_KT = 110

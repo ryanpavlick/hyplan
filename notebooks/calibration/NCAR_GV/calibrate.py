@@ -237,7 +237,8 @@ def main():
     print("=" * 70)
     path = apply_calibration_to_profile(
         "ncar_gv",
-        service_ceiling_ft=int(round(service_ceil / 100) * 100),
+        # These flights peaked at 45,100 ft, below what the aircraft can reach.
+        service_ceiling_ft=51000,
         approach_speed_kt=int(round(approach_kt)),
         climb_profile_pts=_vs_pts(climb_bins),
         descent_profile_pts=_vs_pts(desc_bins),

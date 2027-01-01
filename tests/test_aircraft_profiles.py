@@ -45,6 +45,7 @@ from hyplan.aircraft._profile_io import (
     load_aircraft_profile,
     profile_path,
 )
+from hyplan.units import ureg
 
 # Aircraft class -> JSON filename stem.  Pin every shipped pairing here.
 ROSTER: list[tuple[type, str]] = [
@@ -194,3 +195,56 @@ class TestProfileSchema:
             assert sched["type"] in ("tas", "cas_mach"), (
                 f"{short}.{key}.type = {sched['type']!r}"
             )
+
+
+@pytest.mark.parametrize("cls", [c for c, _ in ROSTER], ids=lambda c: c.__name__)
+def test_climb_and_descent_take_positive_time(cls):
+    """Rates are magnitudes: a negative one makes the descent vanish from a plan."""
+    ac = cls()
+    for profile in (ac.climb_profile, ac.descent_profile):
+        if profile is not None:
+            assert min(profile._rates_fpm) > 0
+            assert min(profile._alts_ft) >= 0
+    for time, distance in (
+        ac._climb(1000 * ureg.feet, 10000 * ureg.feet),
+        ac._descend(10000 * ureg.feet, 1000 * ureg.feet),
+    ):
+        assert time.m_as("minute") > 0
+        assert distance.m_as("nautical_mile") > 0
+
+
+def test_plan_between_altitudes_has_a_descent():
+    from hyplan.flight_line import FlightLine
+    from hyplan.planning import compute_flight_plan
+
+    lines = [
+        FlightLine.start_length_azimuth(
+            lat1=lat, lon1=-150.0, length=20 * ureg.km, az=90,
+            altitude_msl=alt * ureg.feet, site_name=name)
+        for name, lat, alt in (("high", 70.0, 20000), ("low", 71.0, 5000))
+    ]
+    plan = compute_flight_plan(DLR_HALO(), lines)
+    assert "descent" in set(plan["segment_type"])
+    assert (plan["time_to_segment"] > 0).all()
+
+
+@pytest.mark.parametrize("cls, low_kt", [
+    (NASA_GV, 246), (NASA_WB57, 146), (NASA_C130, 243), (NASA_P3, 234),
+    (NASA_GIII, 275), (NASA_C20A, 275),
+])
+def test_cruise_is_slower_at_low_level(cls, low_kt):
+    """The high-altitude cruise speed must not be used near the ground."""
+    ac = cls()
+    assert ac.cruise_speed_at(0 * ureg.feet).m_as("knot") == pytest.approx(low_kt)
+    assert ac.cruise_speed_at(3000 * ureg.feet) < ac.cruise_speed_at(ac.service_ceiling) * 0.95
+
+
+def test_hand_checked_values_are_kept():
+    """A calibration script once replaced these with raw fits."""
+    assert KingAir350().approach_speed.m_as("knot") == pytest.approx(110)
+    assert NOAA_WP3D().approach_speed.m_as("knot") == pytest.approx(133)
+    assert NCAR_GV().service_ceiling.m_as("foot") == pytest.approx(51000)
+    assert NASA_GV().service_ceiling.m_as("foot") == pytest.approx(51000)
+    cruise = [KingAir350().cruise_speed_at(h * ureg.feet).m_as("knot")
+              for h in range(5000, 33001, 1000)]
+    assert cruise == sorted(cruise)

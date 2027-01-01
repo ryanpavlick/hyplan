@@ -149,17 +149,18 @@ def main() -> None:
     if not isinstance(conf_val, (int, float)):
         conf_val = float("nan")
 
+    # One aircraft and 22 flights: single bins distort the fit (203 kt cruise at
+    # 25,000 ft, 162 kt approach).  The profile file keeps values checked by
+    # hand against this fit and the brochure, so only the ceiling is written.
+    for name in ("approach_speed_kt", "climb_schedule", "cruise_schedule",
+                 "descent_schedule", "climb_profile", "descent_profile"):
+        print(f"  fitted {name} (not written): {getattr(fit, name)}")
+
     print()
     print("=" * 70)
     path = write_calibrated_profile(
         "king_air_350",
         service_ceiling=int(round(fit.service_ceiling_ft / 100) * 100) * ureg.feet,
-        approach_speed=int(round(fit.approach_speed_kt)) * ureg.knot,
-        climb_schedule=fit.climb_schedule,
-        cruise_schedule=fit.cruise_schedule,
-        descent_schedule=fit.descent_schedule,
-        climb_profile=fit.climb_profile,
-        descent_profile=fit.descent_profile,
     )
     print(f"Wrote calibrated profile to {path}")
     print(f"  fit n_sorties={len(flights)}  overall_confidence={conf_val:.2f}")

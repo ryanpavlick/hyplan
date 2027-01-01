@@ -186,8 +186,8 @@ AIRCRAFT_CONFIGS = [
         "notes": (
             "Distinct from the NOAA WP-3D 'Hurricane Hunter' (different "
             "operator, different mission profile, separate calibration "
-            "class ``NOAA_WP3D``).  Cruise-phase schedule restricted to "
-            "FL150-FL280."
+            "class ``NOAA_WP3D``).  Cruise-phase schedule runs from "
+            "sea level to FL280."
         ),
         "out": "notebooks/calibration/NASA_P3/calibration.ipynb",
     },
@@ -201,8 +201,8 @@ AIRCRAFT_CONFIGS = [
             "``n95_*.txt`` under ``data/NASA_GV/``."
         ),
         "notes": (
-            "Cruise-phase schedule restricted to FL410-FL510 (typical "
-            "G-V operating band).  Service ceiling op-p99 reaches "
+            "Cruise-phase schedule runs from sea level to FL510 (typical "
+            "G-V operating band FL410-FL510).  Service ceiling op-p99 reaches "
             "~FL450 in this sample even though FL510 is the airframe "
             "certified ceiling — payload weight typically caps mission "
             "peaks below the AFM number."
@@ -223,8 +223,8 @@ AIRCRAFT_CONFIGS = [
         "notes": (
             "Single-operator (NASA Wallops) calibration; USAF / NRL / "
             "NCAR C-130 variants would need their own classes.  Cruise-"
-            "phase schedule restricted to FL200-FL280 (the typical "
-            "operational band)."
+            "phase schedule runs from sea level to FL280 (the typical "
+            "operational band is FL200-FL280)."
         ),
         "out": "notebooks/calibration/NASA_C130/calibration.ipynb",
     },
@@ -258,9 +258,7 @@ AIRCRAFT_CONFIGS = [
         "notes": (
             "High-altitude reconnaissance twin-jet, typical cruise "
             "FL500-FL620, brochure ceiling FL650.  Cruise-phase "
-            "schedule restricted to FL500-FL620; FL400 / FL450 anchors "
-            "in ``_models.py`` are hand-curated additions outside the "
-            "calibrate.py output."
+            "schedule runs from sea level to FL620."
         ),
         "out": "notebooks/calibration/NASA_WB57/calibration.ipynb",
     },
@@ -277,7 +275,7 @@ AIRCRAFT_CONFIGS = [
         ),
         "notes": (
             "Per-phase TAS schedule targets differ — climb anchored at "
-            "SL with rotation TAS, cruise restricted to FL250-FL400 "
+            "SL with rotation TAS, cruise at 5,000 ft and FL250-FL400 "
             "(the typical operating band), descent anchored at SL "
             "approach TAS.  See ``calibrate.py`` ``main()`` for the "
             "per-phase target altitudes; the notebook uses the unified "
@@ -481,8 +479,8 @@ sync.  Paste into `hyplan/aircraft/_models.py` for the
 `{aircraft}` class."""))
     cells.append(_code("""
 def _vs_pts(bins):
-    return [(int(r["alt_bin_ft"]), int(round(r["vs_med"])))
-            for _, r in bins.iterrows()]
+    return [(int(r["alt_bin_ft"]), int(round(abs(r["vs_med"]))))
+            for _, r in bins.iterrows() if r["alt_bin_ft"] >= 0]
 
 print(f"# Calibrated against {len(sorties)} sorties.")
 print(f"service_ceiling={int(round(ceiling/100)*100)} * ureg.feet,")

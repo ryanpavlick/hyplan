@@ -18,28 +18,28 @@ calibration sortie counts or performance values change.
 
 | Class | Airframe | Operator | Tail(s) | Ceiling (ft) | Range (nmi) | Endurance (hr) | Engine | Calibration |
 |---|---|---|---|---:|---:|---:|---|---|
-| `NASA_ER2` | ER-2 | NASA AFRC | NASA 806 | 70,000 | 5,000 | 8.0 | jet | calibrated |
-| `NASA_GIII` | Gulfstream III | NASA LaRC | NASA 520 | 45,000 | 3,767 | 7.5 | jet | calibrated · n=153 |
-| `NASA_GIV` | Gulfstream IV | NASA AFRC | NASA 817 | 45,000 | 5,130 | 7.5 | jet | brochure only |
-| `NASA_GV` | Gulfstream V | NASA AFRC | NASA 95 | 51,000 | 5,500 | 13.0 | jet | calibrated · n=101 |
-| `NCAR_GV` | Gulfstream V | NSF/NCAR EOL | N677F | 51,000 | 6,500 | 14.0 | jet | calibrated |
-| `NASA_C20A` | C-20A | NASA AFRC | NASA 502 | 45,000 | 3,400 | 6.0 | jet | inferred |
-| `NASA_P3` | P-3 Orion | NASA WFF | NASA 426 | 27,000 | 3,800 | 12.0 | turboprop | calibrated · n=252 |
-| `NOAA_WP3D` | P-3 Orion (WP-3D) | NOAA AOC | N42RF + N43RF | 27,600 | 3,800 | 12.0 | turboprop | calibrated · n=96 |
-| `NOAA_GIV` | Gulfstream IV-SP | NOAA AOC | N49RF | 47,500 | 4,220 | 8.5 | jet | calibrated · n=93 |
-| `NASA_WB57` | WB-57 | NASA JSC | NASA 926/927 | 63,000 | 2,500 | 6.5 | jet | calibrated · n=100 |
+| `DLR_HALO` | Gulfstream G550 | DLR | D-ADLR | 44,300 | 6,750 | 10.0 | jet | calibrated · n=18 |
 | `NASA_B777` | B777 | NASA LaRC | N577NA | 43,000 | 9,000 | 18.0 | jet | brochure only |
-| `KingAirA90` | King Air 90 | Unknown | Unknown | 30,000 | 1,500 | 6.0 | turboprop | brochure only |
-| `KingAirB200` | King Air 200 | NASA (multiple) | multi-tail | 30,000 | 1,632 | 6.0 | turboprop | calibrated |
-| `KingAir350` | King Air 350 | Unknown | Unknown | 35,000 | 2,100 | 5.0 | turboprop | brochure only |
+| `NASA_C20A` | C-20A | NASA AFRC | NASA 502 | 45,000 | 3,400 | 6.0 | jet | inferred |
 | `NASA_C130` | C-130H Hercules | NASA WFF | NASA 436 | 28,000 | 2,500 | 10.0 | turboprop | calibrated · n=91 |
-| `NOAA_TwinOtter` | DHC-6 Twin Otter | NOAA | N48RF + N46RF | 17,500 | 800 | 6.0 | turboprop | calibrated · n=164 |
+| `NASA_ER2` | ER-2 | NASA AFRC | NASA 806 | 70,000 | 5,000 | 8.0 | jet | calibrated |
+| `NASA_GIII` | Gulfstream III | NASA LaRC | NASA 520 | 45,000 | 3,767 | 7.5 | jet | calibrated · n=152 |
+| `NASA_GIV` | Gulfstream IV | NASA AFRC | NASA 817 | 45,000 | 5,130 | 7.5 | jet | brochure only |
+| `NASA_GV` | Gulfstream V | NASA AFRC | NASA 95 | 51,000 | 5,500 | 13.0 | jet | calibrated · n=84 |
+| `NASA_P3` | P-3 Orion | NASA WFF | NASA 426 | 27,000 | 3,800 | 12.0 | turboprop | calibrated · n=252 |
+| `NASA_WB57` | WB-57 | NASA JSC | NASA 926/927 | 64,000 | 2,500 | 6.5 | jet | calibrated · n=100 |
+| `NCAR_GV` | Gulfstream V | NSF/NCAR EOL | N677F | 51,000 | 6,500 | 14.0 | jet | calibrated |
+| `NERC_DO228` | Dornier Do228-101 | NERC ARSF | D-CALM | 23,000 | 1,400 | 5.0 | turboprop | calibrated |
+| `NOAA_GIV` | Gulfstream IV-SP | NOAA AOC | N49RF | 47,500 | 4,220 | 8.5 | jet | calibrated · n=93 |
+| `NOAA_WP3D` | P-3 Orion (WP-3D) | NOAA AOC | N42RF + N43RF | 27,600 | 3,800 | 12.0 | turboprop | calibrated · n=96 |
+| `SAFIRE_ATR42` | ATR-42-320 | SAFIRE | F-HMTO | 24,700 | 900 | 5.0 | turboprop | calibrated |
+| `AWI_BaslerBT67` | Basler BT-67 | AWI | Polar 5 + Polar 6 | 25,000 | 1,600 | 6.5 | turboprop | calibrated |
 | `BAS_TwinOtter` | DHC-6 Twin Otter | BAS | VP-FBL + VP-FBB | 14,600 | 800 | 6.0 | turboprop | calibrated · n=105 |
 | `FAAM_BAe146` | BAe-146-301 | FAAM | G-LUXE | 34,500 | 1,800 | 5.0 | jet | calibrated · n=125 |
-| `SAFIRE_ATR42` | ATR-42-320 | SAFIRE | F-HMTO | 24,700 | 900 | 5.0 | turboprop | calibrated |
-| `NERC_DO228` | Dornier Do228-101 | NERC ARSF | D-CALM | 22,000 | 1,400 | 5.0 | turboprop | calibrated |
-| `AWI_BaslerBT67` | Basler BT-67 | AWI | Polar 5 + Polar 6 | 25,000 | 1,600 | 6.5 | turboprop | calibrated |
-| `DLR_HALO` | Gulfstream G550 | DLR | D-ADLR | 44,300 | 6,750 | 10.0 | jet | calibrated · n=18 |
+| `KingAir350` | King Air 350 | University of Wyoming (UWKA-2) | N2UW | 35,000 | 2,100 | 5.0 | turboprop | calibrated · n=22 |
+| `KingAirA90` | King Air A90 | multi-operator (A90 fleet aggregate) | multi-tail | 25,000 | 1,275 | 6.0 | turboprop | calibrated · n=428 |
+| `KingAirB200` | King Air 200 | NASA (multiple) | multi-tail | 30,000 | 1,632 | 6.0 | turboprop | calibrated |
+| `NOAA_TwinOtter` | DHC-6 Twin Otter | NOAA | N48RF + N46RF | 17,500 | 800 | 6.0 | turboprop | calibrated · n=164 |
 
 <!-- END AUTOGEN: fleet_overview -->
 
