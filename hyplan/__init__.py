@@ -89,6 +89,7 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "fetch_and_check", "filter_by_schedule", "summarize_airspaces",
     ),
     ".campaign": ("Campaign",),
+    ".coverage": ("FlightBoxResult", "optimize_flight_box"),
     ".dubins3d": ("DubinsPath2D",),
     ".exports": (
         "to_er2_csv", "to_excel", "to_foreflight_csv", "to_gpx",
@@ -218,6 +219,7 @@ if TYPE_CHECKING:
         summarize_airspaces,
     )
     from .campaign import Campaign
+    from .coverage import FlightBoxResult, optimize_flight_box
     from .dubins3d import DubinsPath2D
     from .exports import (
         to_er2_csv,
@@ -471,6 +473,7 @@ __all__ = [
     "FAAM_BAe146",
     "FAATFRClient",
     # Flight geometry
+    "FlightBoxResult",
     "FlightLine",
     "FlightPlanDBClient",
     "FlightPlanTrack",
@@ -568,6 +571,7 @@ __all__ = [
     # Plotting
     "map_flight_lines",
     "map_isochrone",
+    "optimize_flight_box",
     "optimize_route",
     "plan_sorties",
     "plot_airspace_map",

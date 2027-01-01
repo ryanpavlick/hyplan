@@ -121,7 +121,8 @@ plan or isochrone; converting between airspeed conventions.
 * `Waypoint` — a 4D state (lat, lon, altitude, heading) with
   optional `delay`, segment-type override, and dwell time.
 * `FlightBox` — a polygon of parallel flight lines covering a
-  study area.
+  study area.  `optimize_flight_box` (`hyplan/coverage.py`) finds
+  the fastest direction to fly them.
 * `Pattern` — first-class container for racetrack / rosette /
   spiral / sawtooth / polygon / glint-arc / coordinated-line
   geometries.  Generators in

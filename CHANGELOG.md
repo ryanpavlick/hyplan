@@ -28,6 +28,8 @@
   days.  It returns the same result as `greedy_optimize`, and never a worse
   schedule.  Needs the new `routing` extra
   (`pip install hyplan[routing]`).
+- `optimize_flight_box` covers an area with flight lines in the direction
+  that takes the least flight time, counting turns, wind and transit.
 
 ### Changed
 
