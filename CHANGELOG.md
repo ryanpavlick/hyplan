@@ -31,6 +31,9 @@
 - `FlightBuilder` builds a flight from maneuvers (`takeoff`, `turn`, `fly`,
   `climb`, `cruise_climb_to`, `spiral`, `hold`, `land` and others), tracking
   position, heading, altitude and wind, and works out the waypoints.
+- `read_lait` reads `.flt` and `.mflt` files from Leslie Lait's Goddard
+  Flight Planner and flies their maneuvers with a HyPlan aircraft, and
+  `to_lait` writes a flight plan as a `.flt` file.
 - Cruise climbs: a waypoint with `segment_type="cruise_climb"` starts a leg
   that changes altitude evenly along its length.  `Aircraft` has a new
   optional `cruise_climb_rate`, set for the ER-2 (280 ft/h, from IWG1 flight

@@ -128,6 +128,7 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "solve_release_for_target", "summarize_trajectories",
         "terminal_velocity_nrd41", "terminal_velocity_sippican_axctd",
     ),
+    ".lait": ("LaitFlight", "read_lait", "to_lait"),
     ".maneuvers": ("FlightBuilder",),
     ".mission": ("CloseApproach", "Mission", "MissionFlight"),
     ".moving_lines": (
@@ -335,6 +336,7 @@ if TYPE_CHECKING:
         terminal_velocity_nrd41,
         terminal_velocity_sippican_axctd,
     )
+    from .lait import LaitFlight, read_lait, to_lait
     from .maneuvers import FlightBuilder
     from .mission import CloseApproach, Mission, MissionFlight
     from .moving_lines import (
@@ -519,6 +521,7 @@ __all__ = [
     "KingAirA90",
     "KingAirB200",
     "LVISLens",
+    "LaitFlight",
     "LidarMount",
     "LineScanner",
     "MERRA2WindField",
@@ -617,6 +620,7 @@ __all__ = [
     "polygon",
     # Flight patterns
     "racetrack",
+    "read_lait",
     "read_moving_lines",
     "read_moving_lines_annotations",
     "read_moving_lines_pattern",
@@ -644,6 +648,7 @@ __all__ = [
     "to_honeywell_fms",
     "to_icartt",
     "to_kml",
+    "to_lait",
     "to_pilot_excel",
     "to_pptx",
     "to_trackair",
