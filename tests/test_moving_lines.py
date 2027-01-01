@@ -19,6 +19,7 @@ from hyplan.moving_lines import (
     MovingLinesAnnotation,
     read_moving_lines,
     read_moving_lines_annotations,
+    read_moving_lines_pattern,
 )
 from hyplan.planning import compute_flight_plan
 from hyplan.units import ureg
@@ -210,6 +211,27 @@ def test_annotation_rows(tmp_path):
 def test_annotation_time(tmp_path, cell, minutes):
     mark, = special_points(tmp_path, ["a", "free_form", 1, 2, "A", cell])
     assert mark.minutes == minutes
+
+
+class TestPattern:
+    TEXT = "# note\n% Dist=5\nazi,dist\n"
+
+    def test_values_ignore_case(self):
+        pattern = read_moving_lines_pattern("x.flt", self.TEXT)
+        start = Waypoint(36.0, -119.0, 0.0, 5000 * ureg.meter)
+        (a,), (b,) = (pattern.waypoints(start, {k: 50}) for k in ("dist", "Dist"))
+        assert a.latitude == b.latitude == pytest.approx(36.4506, abs=1e-3)
+        with pytest.raises(HyPlanValueError, match=r"no variable zzz.*Dist"):
+            pattern.waypoints(start, {"zzz": 50})
+        with pytest.raises(HyPlanValueError, match="sun_azimuth"):
+            pattern.waypoints(start, {"azi": 50})
+
+    def test_byte_order_mark(self, tmp_path):
+        path = tmp_path / "x.flt"
+        path.write_text(self.TEXT, encoding="utf-8-sig")
+        plain = read_moving_lines_pattern(path, self.TEXT)
+        assert read_moving_lines_pattern(path) == plain
+        assert read_moving_lines_pattern(path, "\ufeff" + self.TEXT) == plain
 
 
 def test_sheet_names():

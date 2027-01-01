@@ -259,6 +259,7 @@ gdf.to_file("glint_results.geojson", driver="GeoJSON")
 | `planning.isochrone` | Wind-aware reachability boundaries — direct, refuel-extended, concentric multi-budget; single-target spot checks |
 | `flight_patterns` | Flight pattern generators returning `Pattern` objects (racetrack, rosette, spiral, sawtooth, polygon, glint arc, coordinated line) |
 | `waypoint` | Waypoint class for flight planning with altitude, heading, and speed |
+| `script` | Flights written as steps, with places, variables and loops |
 | `mission` | Several aircraft on a shared clock: positions, close approaches, and takeoff times so that flights meet |
 | `moving_lines` | Read flights edited in Moving Lines |
 | `campaign` | Campaign manager for organizing free-standing lines and patterns, caching reference data, tracking revisions, and persisting plans |

@@ -131,9 +131,10 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
     ".maneuvers": ("FlightBuilder",),
     ".mission": ("CloseApproach", "Mission", "MissionFlight"),
     ".moving_lines": (
-        "MovingLinesAnnotation", "MovingLinesFlight", "read_moving_lines",
-        "read_moving_lines_annotations",
+        "MovingLinesAnnotation", "MovingLinesFlight", "MovingLinesPattern", "read_moving_lines",
+        "read_moving_lines_annotations", "read_moving_lines_pattern",
     ),
+    ".script": ("FlightScript", "Place"),
     ".pattern": ("Pattern",),
     ".planning": (
         "PlanIssue", "compute_concentric_isochrones", "compute_flight_plan",
@@ -339,8 +340,10 @@ if TYPE_CHECKING:
     from .moving_lines import (
         MovingLinesAnnotation,
         MovingLinesFlight,
+        MovingLinesPattern,
         read_moving_lines,
         read_moving_lines_annotations,
+        read_moving_lines_pattern,
     )
     from .pattern import Pattern
     from .planning import (
@@ -373,6 +376,7 @@ if TYPE_CHECKING:
         plot_vertical_profile,
         terrain_profile_along_track,
     )
+    from .script import FlightScript, Place
     from .swath import (
         analyze_swath_gaps_overlaps,
         calculate_swath_widths,
@@ -496,6 +500,7 @@ __all__ = [
     "FlightLine",
     "FlightPlanDBClient",
     "FlightPlanTrack",
+    "FlightScript",
     "FrameCamera",
     "GCAS_UV_Vis",
     "GFSWindField",
@@ -521,6 +526,7 @@ __all__ = [
     "MissionFlight",
     "MovingLinesAnnotation",
     "MovingLinesFlight",
+    "MovingLinesPattern",
     "MultiALSLidarRig",
     "MultiCameraRig",
     "NASRAirspaceSource",
@@ -528,6 +534,7 @@ __all__ = [
     "OceanicTrack",
     "OpenAIPClient",
     "Pattern",
+    "Place",
     "PlanIssue",
     "PlannedSegment",
     "ProfilingLidar",
@@ -612,6 +619,7 @@ __all__ = [
     "racetrack",
     "read_moving_lines",
     "read_moving_lines_annotations",
+    "read_moving_lines_pattern",
     "register_sensor",
     "releases_along_flight_line",
     "rosette",

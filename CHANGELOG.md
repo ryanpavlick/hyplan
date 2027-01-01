@@ -35,7 +35,10 @@
   that changes altitude evenly along its length.  `Aircraft` has a new
   optional `cruise_climb_rate`, set for the ER-2 (280 ft/h, from IWG1 flight
   logs).
-- `read_moving_lines_annotations` reads the marks in a Moving Lines workbook.
+- `FlightScript` describes a flight as steps with named places, variables,
+  loops and conditions, and saves it as JSON.
+- `read_moving_lines_annotations` reads the marks in a Moving Lines workbook,
+  and `read_moving_lines_pattern` its pattern files.
 - `Mission` puts several flights on a shared clock.  It gives each
   aircraft's position at any time, finds close approaches, and sets
   takeoff times so that flights meet at a place (`meet`) or arrive at a

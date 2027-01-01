@@ -63,6 +63,7 @@ continue to be refined as ADS-B calibration data becomes available.
 | `hyplan.instruments.SidelookingRadar` | SAR sensor model (UAVSAR variants) |
 | `hyplan.instruments.FrameCamera` | Frame camera and multi-camera rig |
 | `hyplan.maneuvers` | Maneuver-by-maneuver flight builder |
+| `hyplan.script` | Flights written as steps, with places, variables and loops |
 | `hyplan.mission` | Several flights on a shared clock |
 | `hyplan.moving_lines` | Reads Moving Lines workbooks |
 | `hyplan.exports.to_pptx`, `to_docx` | PowerPoint and Word briefings |

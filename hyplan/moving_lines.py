@@ -27,8 +27,10 @@ from .waypoint import Waypoint
 __all__ = [
     "MovingLinesAnnotation",
     "MovingLinesFlight",
+    "MovingLinesPattern",
     "read_moving_lines",
     "read_moving_lines_annotations",
+    "read_moving_lines_pattern",
 ]
 
 logger = logging.getLogger(__name__)
@@ -374,3 +376,142 @@ def _headings(points: Sequence[tuple[float, float]]) -> list[float]:
         else:
             headings.append(0.0)
     return headings
+
+
+@dataclass
+class MovingLinesPattern:
+    """A saved pattern (``flt_module`` file) from Moving Lines."""
+
+    name: str
+    variables: dict[str, float | None]
+    """Values the pattern asks for, with their defaults."""
+    rows: list[tuple[str, str, str, str, int]]
+    """Bearing, distance or time, altitude, name, and the point to measure from."""
+    notes: str = ""
+
+    @property
+    def uses_time(self) -> bool:
+        """Whether some legs are given by their flying time."""
+        return any("time" in row[1].lower() for row in self.rows)
+
+    def waypoints(
+        self,
+        start: Waypoint,
+        values: dict[str, float] | None = None,
+        *,
+        sun_azimuth: float = 0.0,
+        speed_kt: float | None = None,
+        metric_distance: bool = True,
+        metric_altitude: bool = False,
+    ) -> list[Waypoint]:
+        """The pattern's points, starting from *start*, which is not included.
+
+        Args:
+            start: The point before the pattern.  Needs an altitude.
+            values: Values for ``variables``.  Upper and lower case are the same.
+            sun_azimuth: The direction of the sun, for patterns that use it
+                (``azi`` or ``PP``).
+            speed_kt: Ground speed, for legs given by their flying time.
+            metric_distance: Distances in the file are km, not nmi.
+            metric_altitude: Altitudes in the file are meters, not feet.
+
+        Raises:
+            HyPlanValueError: If a value is missing or is not one of
+                ``variables``, or the pattern cannot be worked out.
+        """
+        from .script import evaluate
+
+        known = {"azi": sun_azimuth, "pp": sun_azimuth}
+        given = {name.lower(): value for name, value in (values or {}).items()}
+        for name in given.keys() - {name.lower() for name in self.variables}:
+            if name in known:
+                raise HyPlanValueError(
+                    f"{self.name}: give the direction of the sun as sun_azimuth, not {name}.")
+            raise HyPlanValueError(
+                f"{self.name} has no variable {name}.  "
+                f"It has: {', '.join(self.variables) or 'none'}.")
+        for name, default in self.variables.items():
+            value = given.get(name.lower(), default)
+            if value is None:
+                raise HyPlanValueError(f"{self.name}: give a value for {name}.")
+            known[name.lower()] = float(value)
+
+        def number(text: str) -> float:
+            def look_up(name: str) -> float:
+                if name.lower() not in known:
+                    raise HyPlanValueError(f"{self.name}: {name!r} is not defined.")
+                return known[name.lower()]
+
+            result = evaluate(text, look_up)
+            if isinstance(result, tuple):
+                raise HyPlanValueError(f"{self.name}: {text!r} is not a number.")
+            return result
+
+        if start.altitude_msl is None:
+            raise HyPlanValueError("The starting point needs an altitude.")
+        points = [start]
+        altitude = start.altitude_msl
+        for bearing, length, height, name, origin in self.rows:
+            if not -1 <= origin < len(points):
+                raise HyPlanValueError(f"{self.name}: there is no point {origin} yet.")
+            unit = 1000.0 if metric_distance else 1852.0
+            if "time" in length.lower():
+                if speed_kt is None:
+                    raise HyPlanValueError(f"{self.name} needs a speed.")
+                unit = speed_kt * 1852.0 / 60.0
+            if height:
+                altitude = number(height) * (ureg.meter if metric_altitude else ureg.foot)
+            lon, lat, _ = _GEOD.fwd(
+                points[origin].longitude, points[origin].latitude,
+                number(bearing), number(length) * unit)
+            points.append(Waypoint(lat, lon, 0.0, altitude, name=name or None))
+        for point, heading in zip(
+                points, _headings([(p.latitude, p.longitude) for p in points]), strict=True):
+            if point is not start:
+                point.heading = heading
+        return points[1:]
+
+
+def read_moving_lines_pattern(
+    filepath: str | Path, text: str | None = None,
+) -> MovingLinesPattern:
+    """Read a Moving Lines ``flt_module`` file.
+
+    Args:
+        filepath: The ``.flt`` file.
+        text: Its contents, if already read.
+
+    Raises:
+        HyPlanValueError: If it is not such a file.
+    """
+    if text is None:
+        text = Path(filepath).read_text(encoding="utf-8", errors="replace")
+    text = text.removeprefix("\ufeff")  # the byte order mark some editors add
+    name = Path(filepath).stem
+    variables: dict[str, float | None] = {}
+    rows, notes, asked = [], [], False
+    for line in (raw.strip() for raw in text.splitlines()):
+        if line.startswith("#"):
+            notes.append(line.lstrip("# "))
+        elif line.startswith("%"):
+            if asked:
+                continue
+            asked = True
+            for part in line.lstrip("% ").split(","):
+                key, _, default = (p.strip() for p in part.partition("="))
+                if re.fullmatch(r"[A-Za-z_]\w*", key) and key.lower() not in ("azi", "pp"):
+                    try:
+                        variables[key] = float(default) if default else None
+                    except ValueError:
+                        variables[key] = None
+        elif line:
+            origin = re.search(r"@(\d+)(?=,|$)", line.replace(" ", ""))
+            cells = [c.strip() for c in re.sub(r"\s*@\s*\d+", "", line).split(",")]
+            if not 2 <= len(cells) <= 4 or not cells[0] or not cells[1]:
+                raise HyPlanValueError(f"{filepath} is not a Moving Lines pattern: {line!r}")
+            cells += [""] * (4 - len(cells))
+            rows.append((cells[0], cells[1], cells[2], cells[3],
+                         int(origin.group(1)) if origin else -1))
+    if not rows:
+        raise HyPlanValueError(f"{filepath} is not a Moving Lines pattern.")
+    return MovingLinesPattern(name, variables, rows, "\n".join(notes))
