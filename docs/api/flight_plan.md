@@ -9,6 +9,15 @@ segment-level timing, distances, and altitude profiles.
 .. autofunction:: hyplan.planning.compute_flight_plan
 ```
 
+## Validation
+
+```{eval-rst}
+.. autofunction:: hyplan.planning.validate_flight_plan
+
+.. autoclass:: hyplan.planning.PlanIssue
+   :members:
+```
+
 ## Record builders
 
 ```{eval-rst}

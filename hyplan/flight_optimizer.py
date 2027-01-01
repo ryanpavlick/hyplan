@@ -13,216 +13,251 @@ objects, atomic :class:`~hyplan.pattern.Pattern` objects, or bare
 
 from __future__ import annotations
 
+import datetime
 import itertools
 import logging
-from typing import Any
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import networkx as nx
 import pymap3d.vincenty
+from pint import Quantity
 
+from ._route_search import (
+    Limits,
+    Schedule,
+    _require_ortools,
+    day_hours,
+    find_violations,
+    item_key,
+    reorder_sorties,
+    schedule_hours,
+    solve_schedule,
+    sortie_hours,
+    sortie_items,
+)
 from .aircraft import Aircraft
 from .airports import Airport
 from .exceptions import HyPlanRuntimeError, HyPlanValueError
 from .flight_line import FlightLine
+from .geometry import geodesic_midpoint
 from .pattern import Pattern
+from .planning.engine import _validate_wind_args, compute_flight_plan
+from .planning.segments import _direct_segment_record
+from .planning.validation import log_plan_issues
 from .units import ureg
 from .waypoint import Waypoint
+from .winds.utils import _resolve_wind_uv
+
+if TYPE_CHECKING:
+    import geopandas as gpd
+
+    from .winds import WindField
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "Sortie",
     "build_graph",
     "greedy_optimize",
+    "optimize_route",
+    "plan_sorties",
 ]
 
 
-def _waypoint_from_airport(airport: Airport) -> Waypoint:
-    """Create a Waypoint from an Airport (heading=0, used as placeholder).
+_DEFAULT_DAILY_HOURS = 8.0
 
-    Args:
-        airport: Airport to convert.
 
-    Returns:
-        Waypoint at the airport's location with heading=0 and MSL elevation.
+@dataclass
+class Sortie:
+    """One flight, takeoff to landing, within an optimized schedule.
+
+    Attributes:
+        number: 1-based position in the whole mission.
+        day: 1-based flight day.
+        takeoff_airport: Departure airport.
+        return_airport: Landing airport, or ``None`` if the optimizer found
+            no route to one (see the result's ``"issues"``).
+        flight_sequence: Items to fly, in order.  Pass to
+            :func:`~hyplan.planning.compute_flight_plan`.
+        estimated_time: Estimated flight time in hours, including
+            ``takeoff_landing_overhead``.
+        is_ferry: True for an airport-to-airport flight with no data
+            collection; ``flight_sequence`` is then one cruise waypoint.
     """
-    return Waypoint(
-        latitude=airport.latitude,
-        longitude=airport.longitude,
-        heading=0.0,
-        altitude_msl=airport.elevation,
-        name=airport.name
-    )
+
+    number: int
+    day: int
+    takeoff_airport: Airport
+    return_airport: Airport | None
+    flight_sequence: list[FlightLine | Pattern | Waypoint]
+    estimated_time: float
+    is_ferry: bool = False
 
 
-def _transit_time(aircraft: Aircraft, start_wp: Waypoint, end_wp: Waypoint) -> float:
-    """Compute transit time in hours between two waypoints.
+class _LegEnd(NamedTuple):
+    """One end of a leg: the waypoint, plus whether the planner sees it as a
+    bare :class:`Waypoint` (so its speed override and segment type apply)
+    rather than as the end of a :class:`FlightLine`."""
 
-    Uses the aircraft's cruise performance model (includes Dubins path
-    and climb/descent).
+    wp: Waypoint
+    is_waypoint: bool
 
-    Args:
-        aircraft: Aircraft performance model.
-        start_wp: Origin waypoint.
-        end_wp: Destination waypoint.
 
-    Returns:
-        Transit time in hours.
+@dataclass(frozen=True)
+class _CostModel:
+    """Times legs the way :func:`~hyplan.planning.compute_flight_plan` does.
+
+    Uses the same run-in / run-out offsets, wind treatment and performance
+    calls as the planner, so a schedule's feasibility checks match the plan
+    computed from it.  Gridded winds are sampled at ``takeoff_time`` for every
+    leg, because the time each leg is flown isn't known until it is ordered.
+    All times are in hours.
     """
-    info = aircraft.time_to_cruise(start_wp, end_wp)
-    return float(info["total_time"].m_as(ureg.hour))
+
+    aircraft: Aircraft
+    start_offset: float = 5
+    end_offset: float = 1
+    wind_speed: Quantity | None = None
+    wind_direction: float | None = None
+    wind_source: WindField | None = None
+    takeoff_time: datetime.datetime | None = None
+
+    def planner_kwargs(self) -> dict[str, Any]:
+        """Keyword arguments that make the planner use the same assumptions."""
+        return {
+            "start_offset": self.start_offset,
+            "end_offset": self.end_offset,
+            "wind_speed": self.wind_speed,
+            "wind_direction": self.wind_direction,
+            "wind_source": self.wind_source,
+            "takeoff_time": self.takeoff_time,
+        }
+
+    def _wind(self, start: Any, end: Any, altitude: Any) -> tuple[float, float] | None:
+        if self.wind_source is None and self.wind_speed is None:
+            return None
+        lat, lon = geodesic_midpoint(
+            start.latitude, start.longitude, end.latitude, end.longitude)
+        return _resolve_wind_uv(
+            lat, lon, altitude, self.takeoff_time,
+            self.wind_source, self.wind_speed, self.wind_direction,
+        )
+
+    def extended(self, line: FlightLine) -> FlightLine:
+        """The line as flown, with run-in and run-out added."""
+        return line.offset_along(
+            ureg.Quantity(-self.start_offset, "nautical_mile"),
+            ureg.Quantity(self.end_offset, "nautical_mile"),
+        )
+
+    def departure(self, airport: Airport, wp: Waypoint) -> float:
+        """Takeoff, climb and cruise from an airport to a waypoint."""
+        info = self.aircraft.time_to_takeoff(
+            airport, wp, wind=self._wind(airport, wp, wp.altitude_msl))
+        return float(info["total_time"].m_as(ureg.hour))
+
+    def arrival(self, wp: Waypoint, airport: Airport) -> float:
+        """Cruise, descent and approach from a waypoint to an airport."""
+        info = self.aircraft.time_to_return(
+            wp, airport, wind=self._wind(wp, airport, wp.altitude_msl))
+        return float(info["total_time"].m_as(ureg.hour))
+
+    def transit(self, start: _LegEnd, end: _LegEnd) -> float:
+        """Transit between two visit items."""
+        a, b = start.wp, end.wp
+        if (
+            start.is_waypoint and end.is_waypoint
+            and a.segment_type == "pattern"
+            and b.segment_type in ("pattern", "pattern_turn")
+        ):
+            # The planner joins adjacent pattern waypoints directly.
+            record = _direct_segment_record(
+                a, b, self.aircraft, a.segment_type,
+                wind_speed=self.wind_speed, wind_direction=self.wind_direction,
+                wind_source=self.wind_source, segment_time=self.takeoff_time,
+            )
+            return float(record["time_to_segment"]) / 60.0
+        info = self.aircraft.time_to_cruise(
+            a, b,
+            true_air_speed=a.speed if start.is_waypoint else None,
+            wind=self._wind(a, b, b.altitude_msl),
+        )
+        return float(info["total_time"].m_as(ureg.hour))
+
+    def ferry(self, start: Airport, end: Airport) -> float:
+        """Flight between two airports with no data collection."""
+        wp = _ferry_waypoint(self.aircraft, start, end)
+        return self.departure(start, wp) + self.arrival(wp, end)
+
+    def internal(self, item: FlightLine | Pattern | Waypoint) -> float:
+        """Time to fly an item itself, by planning it in isolation."""
+        if isinstance(item, Waypoint):
+            return 0.0 if item.delay is None else float(item.delay.m_as(ureg.hour))
+        if isinstance(item, Pattern) and not item.elements():
+            return 0.0
+        plan = compute_flight_plan(
+            self.aircraft, [item], validate=False, **self.planner_kwargs())
+        return float(plan["time_to_segment"].sum()) / 60.0
 
 
-def _departure_time(aircraft: Aircraft, airport: Airport, wp: Waypoint) -> float:
-    """Compute takeoff + climb + cruise time in hours from airport to waypoint.
+def _ferry_waypoint(aircraft: Aircraft, start: Airport, end: Airport) -> Waypoint:
+    """Mid-route cruise waypoint for an airport-to-airport ferry flight.
 
-    Args:
-        aircraft: Aircraft performance model.
-        airport: Departure airport.
-        wp: Target waypoint.
-
-    Returns:
-        Total departure time in hours.
-    """
-    info = aircraft.time_to_takeoff(airport, wp)
-    return float(info["total_time"].m_as(ureg.hour))
-
-
-def _return_time(aircraft: Aircraft, wp: Waypoint, airport: Airport) -> float:
-    """Compute cruise + descent + approach time in hours from waypoint to airport.
-
-    Args:
-        aircraft: Aircraft performance model.
-        wp: Current waypoint.
-        airport: Destination airport.
-
-    Returns:
-        Total return time in hours.
-    """
-    info = aircraft.time_to_return(wp, airport)
-    return float(info["total_time"].m_as(ureg.hour))
-
-
-def _flight_line_time(aircraft: Aircraft, flight_line: FlightLine, cruise_speed: Any = None) -> float:
-    """Compute time in hours to fly along a flight line at cruise speed.
-
-    Args:
-        aircraft: Aircraft performance model.
-        flight_line: Flight line to traverse.
-        cruise_speed: Optional precomputed cruise speed at the flight line's
-            altitude. When supplied, skips the per-call ``cruise_speed_at``
-            lookup (useful in batch graph construction).
-
-    Returns:
-        Flight line traversal time in hours.
-    """
-    if cruise_speed is None:
-        cruise_speed = aircraft.cruise_speed_at(flight_line.altitude_msl)
-    return float((flight_line.length / cruise_speed).m_as(ureg.hour))
-
-
-def _direct_transition_time(aircraft: Aircraft, start_wp: Waypoint, end_wp: Waypoint) -> float:
-    """Time in hours for a direct great-circle hop between pattern waypoints.
-
-    Mirrors the arithmetic of the engine's
-    :func:`~hyplan.planning.segments._direct_segment_record` (still air):
-    Vincenty distance flown at the cruise speed for the mean altitude, or
-    at the departing waypoint's ``speed`` override when set.
+    Cruise altitude scales with distance (150 ft per nautical mile, at least
+    3,000 ft above the higher airport), capped at 80% of the service ceiling.
     """
     dist_m, _ = pymap3d.vincenty.vdist(
-        start_wp.latitude, start_wp.longitude,
-        end_wp.latitude, end_wp.longitude,
+        start.latitude, start.longitude, end.latitude, end.longitude)
+    lat, lon = geodesic_midpoint(
+        start.latitude, start.longitude, end.latitude, end.longitude)
+    _, course = pymap3d.vincenty.vdist(lat, lon, end.latitude, end.longitude)
+    field_ft = max(start.elevation.m_as(ureg.foot), end.elevation.m_as(ureg.foot))
+    altitude_ft = min(
+        field_ft + max(3000.0, 150.0 * float(dist_m) / 1852.0),
+        0.8 * aircraft.service_ceiling.m_as(ureg.foot),
     )
-    alt_start = start_wp.altitude_msl if start_wp.altitude_msl is not None else ureg.Quantity(0, "foot")
-    alt_end = end_wp.altitude_msl if end_wp.altitude_msl is not None else ureg.Quantity(0, "foot")
-    avg_alt = (alt_start + alt_end) / 2.0
-    speed = start_wp.speed if start_wp.speed is not None else aircraft.cruise_speed_at(avg_alt)
-    return float((ureg.Quantity(float(dist_m), "meter") / speed).m_as(ureg.hour))
+    return Waypoint(
+        latitude=lat, longitude=lon, heading=float(course),
+        altitude_msl=ureg.Quantity(altitude_ft, "foot"),
+        name=f"Ferry {start.icao_code} to {end.icao_code}",
+    )
 
 
-def _pattern_internal_time(aircraft: Aircraft, pattern: Pattern) -> float:
-    """Compute total in-pattern traversal time in hours.
+def _item_leg_ends(
+    costs: _CostModel, item: FlightLine | Pattern | Waypoint
+) -> tuple[dict[str, _LegEnd], dict[str, _LegEnd]]:
+    """Return ``(arrivals, departures)`` leg ends keyed by node endpoint.
 
-    Mirrors the cost model :func:`~hyplan.planning.engine.compute_flight_plan`
-    applies when it expands the pattern, so the time used for ordering and
-    endurance/refueling feasibility matches the schedule the engine
-    ultimately produces.
-
-    For a **line-based** pattern, the total is:
-
-    - sum of along-line traversal times for each leg, plus
-    - sum of transit times between consecutive legs (waypoint2 of leg N
-      to waypoint1 of leg N+1).
-
-    For a **waypoint-based** pattern, consecutive waypoint pairs that are
-    both intra-pattern (a ``"pattern"`` waypoint departing into a
-    ``"pattern"`` or ``"pattern_turn"`` waypoint) are timed as direct
-    great-circle hops at cruise speed — the engine deliberately connects
-    densely spaced pattern waypoints (e.g. spiral, polygon) without Dubins
-    geometry, which would distort them. ``"pattern_turn"`` departures keep
-    the full Dubins transit time (``_transit_time``).
-
-    Args:
-        aircraft: Aircraft performance model.
-        pattern: Pattern whose internal cost is being evaluated.
-
-    Returns:
-        Total in-pattern traversal time in hours. Returns ``0.0`` for an
-        empty pattern (no flight lines and no waypoints).
+    ``arrivals["end"]`` is where (and on what heading) the aircraft must arrive
+    to enter the item at its ``_end`` node; ``departures["start"]`` is how it
+    leaves from ``_start``.  For a FlightLine those two describe a reversed
+    pass, so they face the other way and have the run-in on the other side.
     """
-    if pattern.is_line_based:
-        lines = list(pattern.lines.values())
-        if not lines:
-            return 0.0
-        total = 0.0
-        for line in lines:
-            total += _flight_line_time(aircraft, line)
-        for prev_line, next_line in itertools.pairwise(lines):
-            total += _transit_time(aircraft, prev_line.waypoint2, next_line.waypoint1)
-        return total
-
-    waypoints = list(pattern.waypoints)
-    if len(waypoints) < 2:
-        return 0.0
-    total = 0.0
-    for prev_wp, next_wp in itertools.pairwise(waypoints):
-        if (
-            prev_wp.segment_type == "pattern"
-            and next_wp.segment_type in ("pattern", "pattern_turn")
-        ):
-            total += _direct_transition_time(aircraft, prev_wp, next_wp)
-        else:
-            total += _transit_time(aircraft, prev_wp, next_wp)
-    return total
-
-
-def _item_endpoints(item: FlightLine | Pattern | Waypoint) -> tuple[Waypoint, Waypoint]:
-    """Return (entry, exit) Waypoints for a visit item.
-
-    Visit items are FlightLine, Pattern, or bare Waypoint. A bare Waypoint
-    has identical entry and exit (a single point in space).
-    """
-    if isinstance(item, Pattern):
-        return item.entry_waypoint, item.exit_waypoint
+    if isinstance(item, FlightLine):
+        fwd, rev = costs.extended(item), costs.extended(item.reverse())
+        return (
+            {"start": _LegEnd(fwd.waypoint1, False), "end": _LegEnd(rev.waypoint1, False)},
+            {"start": _LegEnd(rev.waypoint2, False), "end": _LegEnd(fwd.waypoint2, False)},
+        )
     if isinstance(item, Waypoint):
-        return item, item
-    return item.waypoint1, item.waypoint2
-
-
-def _item_internal_time(aircraft: Aircraft, item: FlightLine | Pattern | Waypoint, cruise_speed: Any = None) -> float:
-    """Internal traversal time in hours for a visit item.
-
-    For a bare Waypoint this is the loiter ``delay`` (or 0.0 if unset);
-    the optimizer uses this both for ordering cost and for endurance
-    feasibility, matching how ``compute_flight_plan`` accounts for the
-    waypoint's loiter segment.
-    """
-    if isinstance(item, Pattern):
-        return _pattern_internal_time(aircraft, item)
-    if isinstance(item, Waypoint):
-        if item.delay is None:
-            return 0.0
-        return float(item.delay.m_as(ureg.hour))
-    return _flight_line_time(aircraft, item, cruise_speed=cruise_speed)
+        ends = {"start": _LegEnd(item, True), "end": _LegEnd(item, True)}
+    elif item.is_line_based:
+        lines = list(item.lines.values())
+        ends = {
+            "start": _LegEnd(costs.extended(lines[0]).waypoint1, False),
+            "end": _LegEnd(costs.extended(lines[-1]).waypoint2, False),
+        }
+    else:
+        ends = {
+            "start": _LegEnd(item.entry_waypoint, True),
+            "end": _LegEnd(item.exit_waypoint, True),
+        }
+    # Direction-locked: only entry at _start and exit at _end are ever used.
+    return ends, ends
 
 
 def _item_supports_reverse(item: FlightLine | Pattern | Waypoint) -> bool:
@@ -256,7 +291,7 @@ def _item_line_count(item: FlightLine | Pattern | Waypoint) -> int:
 def _item_skipped_line_keys(item: FlightLine | Pattern | Waypoint, key: str) -> list[str]:
     """Stable line-leg identifiers for an item that the optimizer skipped.
 
-    Used to expand the per-item ``skipped_items`` set into the line-leg
+    Used to expand the per-item ``items_skipped`` list into the line-leg
     granularity historically reported by ``lines_skipped``. The returned
     keys are namespaced under the item's optimizer key so they remain
     unique across the result.
@@ -293,6 +328,12 @@ def build_graph(
     aircraft: Aircraft,
     flight_lines: list[FlightLine | Pattern | Waypoint],
     airports: list[Airport],
+    start_offset: float = 5,
+    end_offset: float = 1,
+    wind_speed: Quantity | None = None,
+    wind_direction: float | None = None,
+    wind_source: WindField | None = None,
+    takeoff_time: datetime.datetime | None = None,
 ) -> nx.DiGraph:
     """
     Build a directed graph connecting airports and visit-item endpoints.
@@ -327,7 +368,9 @@ def build_graph(
         - transit: between visit-item endpoints (via Dubins path)
         - return: visit-item endpoint -> airport
 
-    All edge weights are transit time in hours.
+    All edge weights are transit time in hours, including wind and each
+    line's run-in and run-out.  Edges into and out of a FlightLine's ``_end``
+    and ``_start`` nodes use the heading flown in that direction.
 
     Args:
         aircraft: Aircraft to use for performance calculations.
@@ -336,10 +379,24 @@ def build_graph(
             compatibility; the optimizer now also accepts ``Pattern`` and
             bare ``Waypoint`` objects in this list.)
         airports: List of Airport objects (potential departure/return/refuel points).
+        start_offset: Run-in before each flight line (nautical miles).  This
+            and the remaining arguments mean the same, and have the same
+            defaults, as in :func:`~hyplan.planning.compute_flight_plan`.
+        end_offset: Run-out after each flight line (nautical miles).
+        wind_speed: Constant wind speed.
+        wind_direction: Direction the wind blows from (degrees true).
+        wind_source: Wind field, used instead of a constant wind.
+        takeoff_time: UTC time at which a gridded ``wind_source`` is sampled,
+            for all edges.
 
     Returns:
         nx.DiGraph with time-weighted edges.
     """
+    _validate_wind_args(wind_speed, wind_direction, wind_source, takeoff_time)
+    costs = _CostModel(
+        aircraft, start_offset, end_offset,
+        wind_speed, wind_direction, wind_source, takeoff_time,
+    )
     G = nx.DiGraph()
 
     # Assign unique keys to visit items (FlightLine | Pattern). Stored as
@@ -358,32 +415,14 @@ def build_graph(
         seen_keys.add(key)
         item_keys.append((item, key))
 
-    # Cache cruise speed per altitude — most missions reuse a small set of MSLs.
-    cruise_speed_cache: dict[float, Any] = {}
-    def _cruise_speed_for(alt: Any) -> Any:
-        key_alt = round(alt.m_as(ureg.feet), 3)
-        if key_alt not in cruise_speed_cache:
-            cruise_speed_cache[key_alt] = aircraft.cruise_speed_at(alt)
-        return cruise_speed_cache[key_alt]
+    leg_ends = {key: _item_leg_ends(costs, item) for item, key in item_keys}
 
-    # Memoize transit time for repeated waypoint pairs (airports reused N times
-    # against every flight-line endpoint). Key on rounded coords + altitude +
-    # heading; use a simple dict closed over locals.
-    def _wp_key(wp: Waypoint) -> tuple[float, float, float, float]:
-        alt_m = wp.altitude_msl.m_as(ureg.meter) if wp.altitude_msl is not None else 0.0
-        return (
-            round(wp.latitude, 6),
-            round(wp.longitude, 6),
-            round(alt_m, 1),
-            round(wp.heading, 3),
-        )
-
-    transit_cache: dict[tuple[tuple[float, float, float, float], tuple[float, float, float, float]], float] = {}
-    def _cached_transit(wp_a: Waypoint, wp_b: Waypoint) -> float:
-        k = (_wp_key(wp_a), _wp_key(wp_b))
-        if k not in transit_cache:
-            transit_cache[k] = _transit_time(aircraft, wp_a, wp_b)
-        return transit_cache[k]
+    def _add_timed_edge(u: str, v: str, edgetype: str, time_fn: Callable[[], float], **attrs: Any) -> None:
+        """Add an edge, or warn and leave it out if it can't be flown."""
+        try:
+            G.add_edge(u, v, weight=time_fn(), edgetype=edgetype, **attrs)
+        except (HyPlanValueError, HyPlanRuntimeError, ValueError) as e:
+            logger.warning(f"Could not compute {edgetype} {u} -> {v}: {e}")
 
     # --- Add airport nodes ---
     for airport in airports:
@@ -393,102 +432,49 @@ def build_graph(
     for item, key in item_keys:
         start_node = f"{key}_start"
         end_node = f"{key}_end"
-        entry_wp, exit_wp = _item_endpoints(item)
-
         if isinstance(item, Pattern):
-            G.add_node(start_node, nodetype="pattern_endpoint",
-                       waypoint=entry_wp, pattern=item, endpoint="start")
-            G.add_node(end_node, nodetype="pattern_endpoint",
-                       waypoint=exit_wp, pattern=item, endpoint="end")
-            internal_time = _pattern_internal_time(aircraft, item)
-            # Forward along-edge only — Patterns are direction-locked.
-            G.add_edge(start_node, end_node, weight=internal_time,
-                       edgetype="pattern", pattern=item, direction="forward")
+            kind, attr = "pattern", "pattern"
+            entry_wp, exit_wp = item.entry_waypoint, item.exit_waypoint
         elif isinstance(item, Waypoint):
-            # Bare Waypoint: entry == exit (single point). Both endpoint
-            # nodes carry the same waypoint reference; the forward
-            # along-edge weight is the loiter delay (0 if unset).
-            G.add_node(start_node, nodetype="waypoint_endpoint",
-                       waypoint=entry_wp, waypoint_item=item, endpoint="start")
-            G.add_node(end_node, nodetype="waypoint_endpoint",
-                       waypoint=exit_wp, waypoint_item=item, endpoint="end")
-            internal_time = _item_internal_time(aircraft, item)
-            # Forward along-edge only — single-point items are direction-locked.
-            G.add_edge(start_node, end_node, weight=internal_time,
-                       edgetype="waypoint", waypoint_item=item, direction="forward")
+            kind, attr = "waypoint", "waypoint_item"
+            entry_wp = exit_wp = item
         else:
-            G.add_node(start_node, nodetype="flight_line_endpoint",
-                       waypoint=entry_wp, flight_line=item, endpoint="start")
-            G.add_node(end_node, nodetype="flight_line_endpoint",
-                       waypoint=exit_wp, flight_line=item, endpoint="end")
-            line_time = _flight_line_time(aircraft, item, cruise_speed=_cruise_speed_for(item.altitude_msl))
-            # Along-line edges in both directions — FlightLines are reversible.
-            G.add_edge(start_node, end_node, weight=line_time,
-                       edgetype="flight_line", flight_line=item, direction="forward")
-            G.add_edge(end_node, start_node, weight=line_time,
-                       edgetype="flight_line", flight_line=item, direction="reverse")
+            kind, attr = "flight_line", "flight_line"
+            entry_wp, exit_wp = item.waypoint1, item.waypoint2
 
-    # --- Add departure edges: airport -> visit-item endpoints ---
+        for node, wp, endpoint in ((start_node, entry_wp, "start"), (end_node, exit_wp, "end")):
+            G.add_node(node, nodetype=f"{kind}_endpoint", waypoint=wp,
+                       endpoint=endpoint, **{attr: item})
+        _add_timed_edge(start_node, end_node, kind, partial(costs.internal, item),
+                        direction="forward", **{attr: item})
+        # Only FlightLines are reversible; Patterns and bare Waypoints are
+        # direction-locked and get no reverse along-edge.
+        if isinstance(item, FlightLine):
+            _add_timed_edge(end_node, start_node, kind, partial(costs.internal, item.reverse()),
+                            direction="reverse", **{attr: item})
+
+    # --- Add departure and return edges between airports and visit items ---
     for airport in airports:
-        for item, key in item_keys:
-            entry_wp, exit_wp = _item_endpoints(item)
-            for endpoint, wp in [("start", entry_wp), ("end", exit_wp)]:
+        for _item, key in item_keys:
+            arrivals, departures = leg_ends[key]
+            for endpoint in ("start", "end"):
                 node = f"{key}_{endpoint}"
-                try:
-                    t = _departure_time(aircraft, airport, wp)
-                    G.add_edge(airport.icao_code, node, weight=t, edgetype="departure")
-                except (HyPlanValueError, HyPlanRuntimeError, ValueError) as e:
-                    logger.warning(f"Could not compute departure {airport.icao_code} -> {node}: {e}")
+                _add_timed_edge(airport.icao_code, node, "departure",
+                                partial(costs.departure, airport, arrivals[endpoint].wp))
+                _add_timed_edge(node, airport.icao_code, "return",
+                                partial(costs.arrival, departures[endpoint].wp, airport))
 
-    # --- Add return edges: visit-item endpoints -> airport ---
-    for airport in airports:
-        for item, key in item_keys:
-            entry_wp, exit_wp = _item_endpoints(item)
-            for endpoint, wp in [("start", entry_wp), ("end", exit_wp)]:
-                node = f"{key}_{endpoint}"
-                try:
-                    t = _return_time(aircraft, wp, airport)
-                    G.add_edge(node, airport.icao_code, weight=t, edgetype="return")
-                except (HyPlanValueError, HyPlanRuntimeError, ValueError) as e:
-                    logger.warning(f"Could not compute return {node} -> {airport.icao_code}: {e}")
+    # --- Add ferry edges between airports ---
+    for a1, a2 in itertools.permutations(airports, 2):
+        if a1.icao_code != a2.icao_code:
+            _add_timed_edge(a1.icao_code, a2.icao_code, "transit", partial(costs.ferry, a1, a2))
 
-    # --- Add transit edges between airports ---
-    for a1, a2 in itertools.combinations(airports, 2):
-        wp1 = _waypoint_from_airport(a1)
-        wp2 = _waypoint_from_airport(a2)
-        try:
-            t = _cached_transit(wp1, wp2)
-            G.add_edge(a1.icao_code, a2.icao_code, weight=t, edgetype="transit")
-        except (HyPlanValueError, HyPlanRuntimeError, ValueError) as e:
-            logger.warning(f"Could not compute transit {a1.icao_code} -> {a2.icao_code}: {e}")
-        try:
-            t = _cached_transit(wp2, wp1)
-            G.add_edge(a2.icao_code, a1.icao_code, weight=t, edgetype="transit")
-        except (HyPlanValueError, HyPlanRuntimeError, ValueError) as e:
-            logger.warning(f"Could not compute transit {a2.icao_code} -> {a1.icao_code}: {e}")
-
-    # --- Add transit edges between visit-item endpoints ---
-    fl_items = list(item_keys)
-    for (item1, key1), (item2, key2) in itertools.combinations(fl_items, 2):
-        entry1, exit1 = _item_endpoints(item1)
-        entry2, exit2 = _item_endpoints(item2)
-        endpoints1 = [("start", entry1), ("end", exit1)]
-        endpoints2 = [("start", entry2), ("end", exit2)]
-
-        for ep1, wp1 in endpoints1:
-            for ep2, wp2 in endpoints2:
-                node1 = f"{key1}_{ep1}"
-                node2 = f"{key2}_{ep2}"
-                try:
-                    t = _cached_transit(wp1, wp2)
-                    G.add_edge(node1, node2, weight=t, edgetype="transit")
-                except (HyPlanValueError, HyPlanRuntimeError, ValueError) as e:
-                    logger.warning(f"Could not compute transit {node1} -> {node2}: {e}")
-                try:
-                    t = _cached_transit(wp2, wp1)
-                    G.add_edge(node2, node1, weight=t, edgetype="transit")
-                except (HyPlanValueError, HyPlanRuntimeError, ValueError) as e:
-                    logger.warning(f"Could not compute transit {node2} -> {node1}: {e}")
+    # --- Add transit edges between visit items ---
+    for (_i1, key1), (_i2, key2) in itertools.permutations(item_keys, 2):
+        for ep1, departure in leg_ends[key1][1].items():
+            for ep2, arrival in leg_ends[key2][0].items():
+                _add_timed_edge(f"{key1}_{ep1}", f"{key2}_{ep2}", "transit",
+                                partial(costs.transit, departure, arrival))
 
     # Stash item_keys on the graph so greedy_optimize can reuse it without
     # rebuilding (and without risking inconsistency with build_graph's keying).
@@ -507,14 +493,18 @@ def _find_closest_unvisited_item(
     max_endurance: float = float("inf"),
     max_daily_flight_time: float = float("inf"),
     takeoff_landing_overhead: float = 0.0,
+    refuel_time: float = 0.0,
+    return_to: str | None = None,
 ) -> tuple[str | None, str | None, float | None]:
     """
     Find the closest unvisited visit item (FlightLine, Pattern, or bare
     Waypoint) that is feasible within constraints.
 
     A visit item is feasible if the aircraft can transit to it, traverse it,
-    and return to the closest airport, all within both endurance and daily
-    time limits. For FlightLines, both endpoints are considered as candidate
+    and reach the closest airport within endurance, and can still end the day
+    at ``return_to`` (refueling on the way if it has to) within the daily
+    limit. If ``return_to`` can't be reached at all, or isn't given, the
+    daily limit is checked against the closest airport instead. For FlightLines, both endpoints are considered as candidate
     entries; for Patterns and bare Waypoints, only the entry node
     (``_start``) is a candidate because they are direction-locked. The
     graph topology — Patterns and Waypoints have a forward along-edge but
@@ -560,11 +550,19 @@ def _find_closest_unvisited_item(
             # Check endurance constraint
             if time_since_refuel + total_leg > max_endurance:
                 continue
-            # Check daily flight time constraint
-            if time_elapsed + t_entry + t_line + t_return + takeoff_landing_overhead > max_daily_flight_time:
+            # Only candidates that would win need the daily time check.
+            if t_entry >= best_time:
                 continue
-
-            if t_entry < best_time:
+            t_home = None
+            if return_to is not None and airports is not None:
+                t_home = _time_to_end_day(
+                    G, exit_node, airports, return_to,
+                    time_since_refuel + t_entry + t_line,
+                    max_endurance, refuel_time, takeoff_landing_overhead,
+                )
+            if t_home is None:
+                t_home = t_return + takeoff_landing_overhead
+            if time_elapsed + t_entry + t_line + t_home <= max_daily_flight_time:
                 best_time = t_entry
                 best_key = key
                 best_node = node
@@ -572,6 +570,40 @@ def _find_closest_unvisited_item(
     if best_key is None:
         return None, None, None
     return best_key, best_node, best_time
+
+
+def _time_to_end_day(
+    G: nx.DiGraph,
+    node: str,
+    airports: list[Airport],
+    return_to: str,
+    time_since_refuel: float,
+    max_endurance: float,
+    refuel_time: float,
+    takeoff_landing_overhead: float,
+) -> float | None:
+    """Hours from *node* until the aircraft has landed at ``return_to``.
+
+    Includes overhead and, when the direct leg exceeds remaining endurance,
+    the refuel stop :func:`greedy_optimize` would insert. ``None`` if there is
+    no feasible way there.
+    """
+    if not G.has_edge(node, return_to):
+        return None
+    direct = G[node][return_to]["weight"] + takeoff_landing_overhead
+    if time_since_refuel + direct <= max_endurance:
+        return float(direct)
+    stop, t_stop = _find_best_refuel_airport(
+        G, node, airports, set(), [], time_since_refuel, 0.0,
+        max_endurance, float("inf"), refuel_time, takeoff_landing_overhead,
+        return_to=return_to,
+    )
+    if stop is None:
+        return None
+    return float(
+        t_stop + takeoff_landing_overhead + refuel_time
+        + G[stop][return_to]["weight"] + takeoff_landing_overhead
+    )
 
 
 def _find_closest_airport(G: nx.DiGraph, current_node: str, airports: list[Airport]) -> tuple[str | None, float]:
@@ -608,11 +640,13 @@ def _find_best_refuel_airport(
     refuel_time: float,
     takeoff_landing_overhead: float,
     return_to: str | None = None,
+    day_end_airport: str | None = None,
 ) -> tuple[str | None, float]:
     """
     Find the best airport to refuel at, ensuring that refueling there
     actually enables reaching at least one more unvisited visit item
-    (FlightLine or Pattern) within both endurance and daily time limits.
+    (FlightLine or Pattern) within both endurance and daily time limits,
+    with the day ending at ``day_end_airport``.
 
     When ``return_to`` is given (end-of-day routing), the usefulness
     criterion is instead that the ``return_to`` airport is reachable on a
@@ -659,6 +693,8 @@ def _find_best_refuel_airport(
             max_endurance=max_endurance,
             max_daily_flight_time=max_daily_flight_time,
             takeoff_landing_overhead=takeoff_landing_overhead,
+            refuel_time=refuel_time,
+            return_to=day_end_airport,
         )
 
         if candidate_key is not None and t_to_airport < best_time:
@@ -687,124 +723,215 @@ def _opposite_endpoint(node: str) -> str:
     raise HyPlanValueError(f"Node {node} is not a flight line endpoint")
 
 
-def greedy_optimize(
-    aircraft: Aircraft,
-    flight_lines: list[FlightLine | Pattern | Waypoint],
-    airports: list[Airport],
-    takeoff_airport: Airport,
-    return_airport: Airport | None = None,
-    max_endurance: float | None = None,
-    refuel_time: float = 0.5,
-    max_daily_flight_time: float | None = None,
-    takeoff_landing_overhead: float = 0.25,
-    max_days: int = 1,
-) -> dict[str, Any]:
-    """
-    Greedy nearest-neighbor optimization of visit-item ordering.
+@dataclass
+class _Mission:
+    """Everything a scheduling method needs, and how to report its schedule."""
 
-    Builds a graph of all visit items and airports, then iteratively
-    selects the closest feasible unvisited item, inserting refuel stops
-    when endurance limits would be exceeded. Supports multi-day missions
-    where daily flight time resets each day; day 1 departs from
-    ``takeoff_airport`` and each subsequent day departs from wherever the
-    previous day ended (normally ``return_airport``).
+    aircraft: Aircraft
+    costs: _CostModel
+    G: nx.DiGraph
+    airports: list[Airport]
+    takeoff_airport: Airport
+    return_airport: Airport
+    limits: Limits
 
-    Args:
-        aircraft: Aircraft performing the mission.
-        flight_lines: List of ``FlightLine | Pattern | Waypoint`` objects
-            to cover. Patterns and bare Waypoints are treated as **atomic**
-            visit items: the optimizer may reorder a Pattern or Waypoint
-            relative to other items but never splits it apart. Pattern
-            traversal is direction-locked (entry -> exit). A bare Waypoint
-            has identical entry/exit (a single point); its internal time
-            equals ``waypoint.delay`` (loiter), or 0 if unset, and a
-            ``delay`` too large to fit in remaining endurance forces a
-            refuel **before** the waypoint, never inside the loiter.
-        airports: List of Airport objects available for refueling.
-        takeoff_airport: Departure airport.
-        return_airport: Return airport (defaults to takeoff_airport).
-        max_endurance: Maximum flight time in hours before refueling.
-            Defaults to aircraft.endurance.
-        refuel_time: Time in hours for refueling stop (default 0.5).
-        max_daily_flight_time: Maximum flying hours per day.
-            Defaults to aircraft.endurance (no daily limit beyond endurance).
-        takeoff_landing_overhead: Time in hours for takeoff/landing procedures
-            not captured in route calculations (default 0.25). Every
-            feasibility check reserves one overhead per airborne cycle
-            (takeoff to landing), and the reported times charge it the
-            same way: once at each landing (refuel stops and the
-            end-of-day return).
-        max_days: Maximum number of flight days (default 1).
+    @property
+    def takeoff(self) -> str:
+        return self.takeoff_airport.icao_code
 
-    Returns:
-        dict with:
-            - "flight_sequence": list of ``FlightLine | Pattern | Waypoint``
-              objects in the order they were scheduled. FlightLines may be
-              reversed from their original orientation; Patterns and bare
-              Waypoints appear unchanged (direction-locked entry -> exit).
-            - "items_covered": ``int`` — number of completed visit items
-              (each Pattern, FlightLine, or Waypoint counts as 1).
-            - "items_skipped": ``list[str]`` — keys of visit items the
-              optimizer was unable to schedule.
-            - "lines_covered": ``int`` — number of actual flight-line legs
-              completed. A line-based Pattern contributes one per internal
-              leg; a waypoint-based Pattern or bare Waypoint contributes 0.
-              For all-FlightLine input this equals ``items_covered``.
-            - "lines_skipped": ``list[str]`` — keys of the actual
-              flight-line legs that were skipped. A skipped line-based
-              Pattern is expanded to ``"{item_key}:{line_id}"`` for each
-              of its internal legs; skipped waypoint-based Patterns and
-              bare Waypoints contribute nothing.
-            - "route": list of node names traversed
-            - "total_time": total mission time in hours (across all days),
-              including takeoff/landing overhead and refuel stops
-            - "daily_times": list of flight time per day
-            - "refuel_stops": list of airport ICAO codes where refueling occurred
-            - "days_used": number of days used
-            - "issues": list of warning strings for any constraint the
-              emitted schedule could not honor (e.g. an end-of-day return
-              leg that exceeds remaining endurance with no feasible refuel
-              stop, or a return edge missing from the graph)
-            - "takeoff_airport": Airport object
-            - "return_airport": Airport object
-            - "graph": the constructed DiGraph
-    """
-    if return_airport is None:
-        return_airport = takeoff_airport
+    @property
+    def home(self) -> str:
+        return self.return_airport.icao_code
 
-    if max_endurance is None:
-        if aircraft.endurance is None:
-            raise HyPlanValueError(
-                "max_endurance must be specified when aircraft.endurance is None."
+    @classmethod
+    def prepare(
+        cls,
+        aircraft: Aircraft,
+        flight_lines: list[FlightLine | Pattern | Waypoint],
+        airports: list[Airport],
+        takeoff_airport: Airport,
+        return_airport: Airport | None,
+        max_endurance: float | None,
+        refuel_time: float,
+        max_daily_flight_time: float | None,
+        takeoff_landing_overhead: float,
+        max_days: int | None,
+        costs: _CostModel,
+    ) -> _Mission:
+        """Fill in defaults and build the flight graph."""
+        if return_airport is None:
+            return_airport = takeoff_airport
+
+        if max_endurance is None:
+            if aircraft.endurance is None:
+                raise HyPlanValueError(
+                    "max_endurance must be specified when aircraft.endurance is None."
+                )
+            max_endurance = float(aircraft.endurance.m_as(ureg.hour))
+
+        if max_daily_flight_time is None:
+            max_daily_flight_time = max(_DEFAULT_DAILY_HOURS, max_endurance)
+
+        # Both ends of the mission must be in the graph.
+        airports = list(airports)
+        for airport in (takeoff_airport, return_airport):
+            if airport.icao_code not in {a.icao_code for a in airports}:
+                airports.append(airport)
+
+        logger.info(f"Building flight graph for {len(flight_lines)} items and {len(airports)} airports...")
+        G = build_graph(aircraft, flight_lines, airports, **costs.planner_kwargs())
+        return cls(
+            aircraft, costs, G, airports, takeoff_airport, return_airport,
+            Limits(max_endurance, max_daily_flight_time, refuel_time,
+                   takeoff_landing_overhead, max_days),
+        )
+
+    def _limit_issues(self, schedule: Schedule) -> list[str]:
+        """Describe flights and days that exceed their limits."""
+        issues = []
+        limits = self.limits
+        for number, day in enumerate(schedule, 1):
+            for sortie in day:
+                hours = sortie_hours(self.G, sortie, limits)
+                if hours > limits.max_endurance + 1e-6:
+                    issues.append(
+                        f"Day {number}: return leg {sortie[-2]} -> {sortie[-1]} "
+                        f"needs {hours:.2f}h since the last refuel but max_endurance is "
+                        f"{limits.max_endurance:.2f}h, and no feasible refuel stop "
+                        f"exists; the schedule includes an infeasible return leg."
+                    )
+            hours = day_hours(self.G, day, limits)
+            if hours > limits.max_daily + 1e-6:
+                issues.append(
+                    f"Day {number}: returning to {day[-1][-1]} brings the daily "
+                    f"time to {hours:.2f}h, exceeding "
+                    f"max_daily_flight_time ({limits.max_daily:.2f}h)."
+                )
+        return issues
+
+    def result(self, schedule: Schedule, issues: list[str], method: str) -> dict[str, Any]:
+        """Build the public result dict from a schedule."""
+        G, limits = self.G, self.limits
+        item_keys = G.graph["item_keys"]
+        key_to_item = {key: item for item, key in item_keys}
+        issues = list(issues)
+
+        sorties: list[Sortie] = []
+        flight_sequence: list[FlightLine | Pattern | Waypoint] = []
+        refuel_stops: list[str] = []
+        route = [self.takeoff]
+        visited = set()
+        for number, day in enumerate(schedule, 1):
+            refuel_stops += [nodes[-1] for nodes in day[:-1]]
+            for nodes in day:
+                route += nodes if route[-1] != nodes[0] else nodes[1:]
+                flown: list[FlightLine | Pattern | Waypoint] = []
+                for entry, _exit in sortie_items(G, nodes):
+                    key = item_key(entry)
+                    visited.add(key)
+                    item = key_to_item[key]
+                    # Patterns and bare Waypoints are always flown forward.
+                    if isinstance(item, FlightLine) and entry.endswith("_end"):
+                        item = item.reverse()
+                    flown.append(item)
+                flight_sequence += flown
+
+                start = G.nodes[nodes[0]]["obj"]
+                landing = G.nodes[nodes[-1]].get("obj")
+                is_ferry = not flown and landing is not None
+                sorties.append(Sortie(
+                    number=len(sorties) + 1,
+                    day=number,
+                    takeoff_airport=start,
+                    return_airport=landing,
+                    flight_sequence=(
+                        [_ferry_waypoint(self.aircraft, start, landing)] if is_ferry else flown),
+                    estimated_time=sortie_hours(G, nodes, limits),
+                    is_ferry=is_ferry,
+                ))
+
+        for message in self._limit_issues(schedule):
+            logger.warning(message)
+            issues.append(message)
+
+        # Items that were never flown, in input order.
+        skipped = [key for _item, key in item_keys if key not in visited]
+        if skipped:
+            if limits.max_days is not None and len(schedule) >= limits.max_days:
+                reason = f"the schedule reached max_days ({limits.max_days})"
+            else:
+                reason = (
+                    f"none fits within max_endurance ({limits.max_endurance:.2f}h) and "
+                    f"max_daily_flight_time ({limits.max_daily:.2f}h)"
+                )
+            message = (
+                f"{len(skipped)} of {len(item_keys)} item(s) not scheduled "
+                f"because {reason}: {', '.join(skipped)}."
             )
-        max_endurance = aircraft.endurance.m_as(ureg.hour)
+            logger.warning(message)
+            issues.append(message)
 
-    if max_daily_flight_time is None:
-        max_daily_flight_time = max_endurance
+        daily_times = [day_hours(G, day, limits) for day in schedule]
+        logger.info(
+            f"Optimization complete: {len(visited)}/{len(item_keys)} items covered "
+            f"over {len(daily_times)} day(s)"
+            + (f", {len(skipped)} skipped" if skipped else "")
+            + f", total time: {sum(daily_times):.2f}h"
+        )
+        return {
+            "sorties": sorties,
+            "flight_sequence": flight_sequence,
+            "route": route,
+            "total_time": sum(daily_times),
+            "daily_times": daily_times,
+            "items_covered": len(visited),
+            "items_skipped": skipped,
+            # Line counts expand line-based Patterns into their legs, and leave
+            # out waypoint-based Patterns and bare Waypoints.
+            "lines_covered": sum(_item_line_count(item) for item in flight_sequence),
+            "lines_skipped": [
+                leg_key
+                for key in skipped
+                for leg_key in _item_skipped_line_keys(key_to_item[key], key)
+            ],
+            "refuel_stops": refuel_stops,
+            "days_used": len(daily_times),
+            "issues": issues,
+            "method": method,
+            "takeoff_airport": self.takeoff_airport,
+            "return_airport": self.return_airport,
+            "graph": G,
+            "planning_options": self.costs.planner_kwargs(),
+            "max_endurance": limits.max_endurance,
+            "refuel_time": limits.refuel_time,
+            "takeoff_landing_overhead": limits.overhead,
+        }
 
-    logger.info(f"Building flight graph for {len(flight_lines)} items and {len(airports)} airports...")
-    G = build_graph(aircraft, flight_lines, airports)
+
+def _greedy_schedule(mission: _Mission) -> tuple[Schedule, list[str]]:
+    """Nearest-neighbor schedule, and any issues met while building it."""
+    G, airports = mission.G, mission.airports
     item_keys = G.graph["item_keys"]
-
-    # Reverse lookup: key -> FlightLine | Pattern
-    key_to_item = {key: item for item, key in item_keys}
+    max_endurance = mission.limits.max_endurance
+    max_daily_flight_time = mission.limits.max_daily
+    refuel_time = mission.limits.refuel_time
+    takeoff_landing_overhead = mission.limits.overhead
+    max_days = mission.limits.max_days
 
     visited_items: set[str] = set()
-    skipped_items: set[str] = set()
 
-    route: list[str] = []
-    flight_sequence: list[FlightLine | Pattern | Waypoint] = []
-    refuel_stops: list[str] = []
-    daily_times: list[float] = []
+    schedule: Schedule = []
     issues: list[str] = []
-    total_time = 0.0
 
-    logger.info(f"Starting greedy optimization from {takeoff_airport.icao_code}")
+    logger.info(f"Starting greedy optimization from {mission.takeoff}")
 
-    day_start_node = takeoff_airport.icao_code
+    day_start_node = mission.takeoff
 
-    for day in range(1, max_days + 1):
-        if len(visited_items) >= len(flight_lines):
+    # Terminates without max_days: a day that completes nothing ends the loop.
+    for day in itertools.count(1):
+        if len(visited_items) >= len(item_keys):
+            break
+        if max_days is not None and day > max_days:
             break
 
         logger.info(f"--- Day {day} ---")
@@ -820,12 +947,12 @@ def greedy_optimize(
             logger.warning(message)
             issues.append(message)
             break
-        if not route or route[-1] != current_node:
-            route.append(current_node)
+        sorties: list[list[str]] = []
+        sortie = [current_node]
 
-        while len(visited_items) < len(flight_lines):
+        while len(visited_items) < len(item_keys):
             # Find closest feasible unvisited visit item (FlightLine or Pattern)
-            item_key, entry_node, time_to_entry = _find_closest_unvisited_item(
+            next_key, entry_node, time_to_entry = _find_closest_unvisited_item(
                 G, current_node, visited_items, item_keys,
                 airports=airports,
                 time_since_refuel=time_since_refuel,
@@ -833,9 +960,11 @@ def greedy_optimize(
                 max_endurance=max_endurance,
                 max_daily_flight_time=max_daily_flight_time,
                 takeoff_landing_overhead=takeoff_landing_overhead,
+                refuel_time=refuel_time,
+                return_to=mission.home,
             )
 
-            if item_key is not None:
+            if next_key is not None:
                 # Fly to the item and across it (along-line for FlightLine,
                 # entry -> exit for Pattern). Atomicity for Patterns is
                 # enforced by the graph topology: only the forward along-edge
@@ -848,28 +977,16 @@ def greedy_optimize(
 
                 daily_time += time_to_entry
                 time_since_refuel += time_to_entry
-                route.append(entry_node)
 
                 daily_time += time_along_line
                 time_since_refuel += time_along_line
-                route.append(exit_node)
+                sortie += [entry_node, exit_node]
 
-                # Record the visit item in the order/orientation flown.
-                # Patterns and bare Waypoints are direction-locked (always forward);
-                # FlightLines may be reversed if the optimizer entered from `_end`.
-                item = key_to_item[item_key]
-                if isinstance(item, (Pattern, Waypoint)):
-                    flight_sequence.append(item)
-                elif entry_node.endswith("_end"):
-                    flight_sequence.append(item.reverse())
-                else:
-                    flight_sequence.append(item)
-
-                visited_items.add(item_key)
+                visited_items.add(next_key)
                 current_node = exit_node
 
                 logger.info(
-                    f"  Flew {item_key} ({len(visited_items)}/{len(flight_lines)}), "
+                    f"  Flew {next_key} ({len(visited_items)}/{len(item_keys)}), "
                     f"day time: {daily_time:.2f}h, since refuel: {time_since_refuel:.2f}h"
                 )
             else:
@@ -892,6 +1009,8 @@ def greedy_optimize(
                         max_endurance=max_endurance,
                         max_daily_flight_time=max_daily_flight_time,
                         takeoff_landing_overhead=takeoff_landing_overhead,
+                        refuel_time=refuel_time,
+                        return_to=mission.home,
                     )
                     if candidate_key is None:
                         logger.info(f"Day {day}: No feasible items remain from {current_node}. Ending day.")
@@ -902,6 +1021,7 @@ def greedy_optimize(
                         G, current_node, airports, visited_items, item_keys,
                         time_since_refuel, daily_time, max_endurance,
                         max_daily_flight_time, refuel_time, takeoff_landing_overhead,
+                        day_end_airport=mission.home,
                     )
 
                 if refuel_icao is None:
@@ -915,11 +1035,11 @@ def greedy_optimize(
 
                 logger.info(f"Refueling at {refuel_icao} (time since last refuel: {time_since_refuel:.2f}h)")
                 daily_time += time_to_refuel_airport + landing_overhead
-                time_since_refuel = 0.0
                 if refuel_icao != current_node:
-                    route.append(refuel_icao)
+                    sorties.append([*sortie, refuel_icao])
+                    sortie = [refuel_icao]
+                time_since_refuel = 0.0
                 current_node = refuel_icao
-                refuel_stops.append(refuel_icao)
                 daily_time += refuel_time
 
         if len(visited_items) == items_at_day_start:
@@ -931,7 +1051,7 @@ def greedy_optimize(
 
         # Return to airport at end of day, refueling en route if the
         # direct leg exceeds remaining endurance.
-        return_icao = return_airport.icao_code
+        return_icao = mission.home
         if current_node != return_icao:
             if not G.has_edge(current_node, return_icao):
                 message = (
@@ -941,6 +1061,8 @@ def greedy_optimize(
                 )
                 logger.warning(message)
                 issues.append(message)
+                if len(sortie) > 1:
+                    sorties.append(sortie)
             else:
                 return_t = G[current_node][return_icao]["weight"]
                 if time_since_refuel + return_t + takeoff_landing_overhead > max_endurance:
@@ -956,87 +1078,347 @@ def greedy_optimize(
                             f"Day {day}: refueling at {refuel_icao} en route to {return_icao}"
                         )
                         daily_time += time_to_refuel_airport + takeoff_landing_overhead + refuel_time
-                        time_since_refuel = 0.0
-                        route.append(refuel_icao)
+                        sorties.append([*sortie, refuel_icao])
+                        sortie = [refuel_icao]
                         current_node = refuel_icao
-                        refuel_stops.append(refuel_icao)
                         return_t = G[current_node][return_icao]["weight"]
-                    else:
-                        message = (
-                            f"Day {day}: return leg {current_node} -> {return_icao} "
-                            f"needs {time_since_refuel + return_t + takeoff_landing_overhead:.2f}h "
-                            f"since the last refuel but max_endurance is "
-                            f"{max_endurance:.2f}h, and no feasible refuel stop "
-                            f"exists; the schedule includes an infeasible return leg."
-                        )
-                        logger.warning(message)
-                        issues.append(message)
                 daily_time += return_t + takeoff_landing_overhead
-                time_since_refuel += return_t + takeoff_landing_overhead
-                route.append(return_icao)
+                sorties.append([*sortie, return_icao])
                 current_node = return_icao
-                if daily_time > max_daily_flight_time:
-                    message = (
-                        f"Day {day}: returning to {return_icao} brings the daily "
-                        f"time to {daily_time:.2f}h, exceeding "
-                        f"max_daily_flight_time ({max_daily_flight_time:.2f}h)."
-                    )
-                    logger.warning(message)
-                    issues.append(message)
 
-        daily_times.append(daily_time)
-        total_time += daily_time
+        schedule.append(sorties)
         day_start_node = current_node
         logger.info(f"Day {day} complete: {daily_time:.2f}h flown")
 
-    # Check for items that were never reachable
-    for _item, key in item_keys:
-        if key not in visited_items and key not in skipped_items:
-            skipped_items.add(key)
+    return schedule, issues
 
-    # items_covered is just the count of items the optimizer actually flew.
-    # skipped_items is a disjoint set of items it never reached, so the two
-    # sum to len(flight_lines); they must not be combined arithmetically.
-    items_flown = len(visited_items)
-    items_skipped_list = list(skipped_items)
 
-    # Count actual flight-line legs covered: each line-based Pattern
-    # contributes len(pattern.lines), each FlightLine contributes 1, and
-    # waypoint-based Patterns and bare Waypoints contribute 0. For
-    # all-FlightLine input this matches the pre-v1.2 lines_covered
-    # semantics (and equals items_covered).
-    lines_flown = sum(_item_line_count(item) for item in flight_sequence)
+def greedy_optimize(
+    aircraft: Aircraft,
+    flight_lines: list[FlightLine | Pattern | Waypoint],
+    airports: list[Airport],
+    takeoff_airport: Airport,
+    return_airport: Airport | None = None,
+    max_endurance: float | None = None,
+    refuel_time: float = 0.5,
+    max_daily_flight_time: float | None = None,
+    takeoff_landing_overhead: float = 0.25,
+    max_days: int | None = None,
+    start_offset: float = 5,
+    end_offset: float = 1,
+    wind_speed: Quantity | None = None,
+    wind_direction: float | None = None,
+    wind_source: WindField | None = None,
+    takeoff_time: datetime.datetime | None = None,
+    improve: bool = True,
+) -> dict[str, Any]:
+    """
+    Greedy nearest-neighbor optimization of visit-item ordering, followed by
+    local improvement of each flight.
 
-    # Symmetrically, expand skipped items down to line-leg keys: a skipped
-    # line-based Pattern's legs each appear in lines_skipped, while a
-    # skipped Waypoint or waypoint-based Pattern contributes nothing.
-    skipped_key_to_item = {key: item for item, key in item_keys if key in skipped_items}
-    lines_skipped_list = [
-        leg_key
-        for key, item in skipped_key_to_item.items()
-        for leg_key in _item_skipped_line_keys(item, key)
-    ]
+    Builds a graph of all visit items and airports, then iteratively
+    selects the closest feasible unvisited item, inserting refuel stops
+    when endurance limits would be exceeded. Supports multi-day missions
+    where daily flight time resets each day; day 1 departs from
+    ``takeoff_airport`` and each subsequent day departs from wherever the
+    previous day ended (normally ``return_airport``). See
+    :func:`optimize_route` for a slower search that usually does better.
 
-    logger.info(
-        f"Optimization complete: {items_flown}/{len(flight_lines)} items covered "
-        f"over {len(daily_times)} day(s)"
-        + (f", {len(skipped_items)} skipped" if skipped_items else "")
-        + f", total time: {total_time:.2f}h"
+    Args:
+        aircraft: Aircraft performing the mission.
+        flight_lines: List of ``FlightLine | Pattern | Waypoint`` objects
+            to cover. Patterns and bare Waypoints are treated as **atomic**
+            visit items: the optimizer may reorder a Pattern or Waypoint
+            relative to other items but never splits it apart. Pattern
+            traversal is direction-locked (entry -> exit). A bare Waypoint
+            has identical entry/exit (a single point); its internal time
+            equals ``waypoint.delay`` (loiter), or 0 if unset, and a
+            ``delay`` too large to fit in remaining endurance forces a
+            refuel **before** the waypoint, never inside the loiter.
+        airports: List of Airport objects available for refueling.
+            ``takeoff_airport`` and ``return_airport`` are added if missing.
+        takeoff_airport: Departure airport.
+        return_airport: Return airport (defaults to takeoff_airport).
+        max_endurance: Maximum flight time in hours before refueling.
+            Defaults to aircraft.endurance.
+        refuel_time: Time in hours for refueling stop (default 0.5).
+        max_daily_flight_time: Maximum hours per day, counting flights,
+            overhead and refueling stops. Defaults to 8 hours, or
+            ``max_endurance`` if that is longer.
+        takeoff_landing_overhead: Time in hours for takeoff/landing procedures
+            not captured in route calculations (default 0.25). Every
+            feasibility check reserves one overhead per airborne cycle
+            (takeoff to landing), and the reported times charge it the
+            same way: once at each landing (refuel stops and the
+            end-of-day return).
+        max_days: Maximum number of flight days. By default, as many as it
+            takes to fly everything that fits within the other limits.
+        start_offset: Run-in before each flight line (nautical miles).  This
+            and the remaining arguments mean the same, and have the same
+            defaults, as in :func:`~hyplan.planning.compute_flight_plan`.
+        end_offset: Run-out after each flight line (nautical miles).
+        wind_speed: Constant wind speed.
+        wind_direction: Direction the wind blows from (degrees true).
+        wind_source: Wind field, used instead of a constant wind.
+        takeoff_time: UTC takeoff time.  A gridded ``wind_source`` is sampled
+            at this time for the whole schedule, so estimates for later days
+            are approximate; :func:`plan_sorties` uses each leg's own time.
+        improve: Shorten each flight by reordering and reversing its items
+            (2-opt and or-opt) once the schedule is built. Items stay in the
+            flight they were assigned to, so no limit can be broken. Pass
+            ``False`` for the plain nearest-neighbor order.
+
+    Returns:
+        dict with:
+            - "sorties": list of :class:`Sortie`, one per takeoff-to-landing
+              flight. **Plan from these** (see :func:`plan_sorties`), not
+              from "flight_sequence", whenever there is more than one.
+            - "flight_sequence": list of ``FlightLine | Pattern | Waypoint``
+              objects in the order they were scheduled. FlightLines may be
+              reversed from their original orientation; Patterns and bare
+              Waypoints appear unchanged (direction-locked entry -> exit).
+              Spans the whole mission without marking refuel stops or days.
+            - "items_covered": ``int`` — number of completed visit items
+              (each Pattern, FlightLine, or Waypoint counts as 1).
+            - "items_skipped": ``list[str]`` — keys of visit items the
+              optimizer was unable to schedule.
+            - "lines_covered": ``int`` — number of actual flight-line legs
+              completed. A line-based Pattern contributes one per internal
+              leg; a waypoint-based Pattern or bare Waypoint contributes 0.
+              For all-FlightLine input this equals ``items_covered``.
+            - "lines_skipped": ``list[str]`` — keys of the actual
+              flight-line legs that were skipped. A skipped line-based
+              Pattern is expanded to ``"{item_key}:{line_id}"`` for each
+              of its internal legs; skipped waypoint-based Patterns and
+              bare Waypoints contribute nothing.
+            - "route": list of node names traversed
+            - "total_time": total mission time in hours (across all days),
+              including takeoff/landing overhead and refuel stops
+            - "daily_times": list of flight time per day
+            - "refuel_stops": list of airport ICAO codes where refueling occurred
+            - "days_used": number of days used
+            - "issues": list of warning strings for any constraint the
+              emitted schedule could not honor (e.g. an end-of-day return
+              leg that exceeds remaining endurance with no feasible refuel
+              stop, or a return edge missing from the graph), and for items
+              that were not scheduled
+            - "method": how the schedule was found (``"greedy"`` here)
+            - "takeoff_airport": Airport object
+            - "return_airport": Airport object
+            - "graph": the constructed DiGraph
+            - "planning_options": offsets, wind and takeoff time used, as
+              ``compute_flight_plan`` keyword arguments
+            - "max_endurance", "refuel_time", "takeoff_landing_overhead": the
+              values used, in hours
+    """
+    mission = _Mission.prepare(
+        aircraft, flight_lines, airports, takeoff_airport, return_airport,
+        max_endurance, refuel_time, max_daily_flight_time,
+        takeoff_landing_overhead, max_days,
+        _CostModel(
+            aircraft, start_offset, end_offset,
+            wind_speed, wind_direction, wind_source, takeoff_time,
+        ),
     )
+    schedule, issues = _greedy_schedule(mission)
+    if improve:
+        schedule = reorder_sorties(mission.G, schedule)
+    return mission.result(schedule, issues, "greedy")
 
-    return {
-        "flight_sequence": flight_sequence,
-        "route": route,
-        "total_time": total_time,
-        "daily_times": daily_times,
-        "items_covered": items_flown,
-        "items_skipped": items_skipped_list,
-        "lines_covered": lines_flown,
-        "lines_skipped": lines_skipped_list,
-        "refuel_stops": refuel_stops,
-        "days_used": len(daily_times),
-        "issues": issues,
-        "takeoff_airport": takeoff_airport,
-        "return_airport": return_airport,
-        "graph": G,
-    }
+
+def optimize_route(
+    aircraft: Aircraft,
+    flight_lines: list[FlightLine | Pattern | Waypoint],
+    airports: list[Airport],
+    takeoff_airport: Airport,
+    return_airport: Airport | None = None,
+    *,
+    time_limit: float = 5.0,
+    minimize: Literal["time", "days"] = "time",
+    max_endurance: float | None = None,
+    refuel_time: float = 0.5,
+    max_daily_flight_time: float | None = None,
+    takeoff_landing_overhead: float = 0.25,
+    max_days: int | None = None,
+    start_offset: float = 5,
+    end_offset: float = 1,
+    wind_speed: Quantity | None = None,
+    wind_direction: float | None = None,
+    wind_source: WindField | None = None,
+    takeoff_time: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """
+    Optimize the whole schedule with the OR-Tools routing solver.
+
+    Slower than :func:`greedy_optimize`, but usually finds shorter missions,
+    most of all for large or scattered surveys, because it can move items
+    between flights and days.  Requires ``pip install hyplan[routing]``.
+
+    Starts from the :func:`greedy_optimize` schedule and looks for one that
+    flies more items or, failing that, takes less total time (or fewer days;
+    see ``minimize``).  It covers all days together, and may add one day if
+    the greedy schedule skipped items and ``max_days`` allows it.  Every day
+    ends at ``return_airport``.  The solver's answer is checked against every limit
+    independently, and the greedy schedule is returned if it isn't better.
+
+    The search stops at a time limit, so results can differ between runs and
+    computers.  There is no guarantee that the schedule is the best possible.
+
+    Args:
+        time_limit: Maximum solver time in seconds (default 5).  It stops
+            sooner if it goes a while without improving.  Building the flight
+            graph takes extra time, which grows with the square of the number
+            of items and is longer with wind.
+        minimize: ``"time"`` (default) for the least total time, including
+            refueling stops, or ``"days"`` for the fewest days, then the least
+            time.  Flying more items always comes first.
+
+    All other arguments are the same as for :func:`greedy_optimize`.
+
+    Returns:
+        The same dict as :func:`greedy_optimize`.  ``"method"`` is
+        ``"ortools"``, or ``"greedy"`` if the solver found nothing better.
+
+    Raises:
+        HyPlanRuntimeError: If OR-Tools is not installed.
+    """
+    if time_limit <= 0:
+        raise HyPlanValueError("time_limit must be positive.")
+    if minimize not in ("time", "days"):
+        raise HyPlanValueError(f'minimize must be "time" or "days", not {minimize!r}.')
+    _require_ortools()
+    mission = _Mission.prepare(
+        aircraft, flight_lines, airports, takeoff_airport, return_airport,
+        max_endurance, refuel_time, max_daily_flight_time,
+        takeoff_landing_overhead, max_days,
+        _CostModel(
+            aircraft, start_offset, end_offset,
+            wind_speed, wind_direction, wind_source, takeoff_time,
+        ),
+    )
+    G, limits = mission.G, mission.limits
+    greedy, issues = _greedy_schedule(mission)
+    greedy = reorder_sorties(G, greedy)
+
+    def score(schedule: Schedule) -> tuple[int, int, float]:
+        items = sum(len(sortie_items(G, s)) for day in schedule for s in day)
+        days_used = len(schedule) if minimize == "days" else 0
+        return -items, days_used, schedule_hours(G, schedule, limits)
+
+    n_flown = -score(greedy)[0]
+    if n_flown == 0 or find_violations(G, greedy, limits, mission.takeoff, mission.home):
+        # Nothing can be flown, or there is no legal way home: the solver's
+        # model has no answer for either.
+        return mission.result(greedy, issues, "greedy")
+
+    days = len(greedy)
+    if n_flown < len(G.graph["item_keys"]) and (limits.max_days is None or days < limits.max_days):
+        days += 1  # room to fit in what greedy skipped
+    best, method = greedy, "greedy"
+
+    def search(initial: Schedule, days: int, seconds: float) -> bool:
+        """Run the solver; keep its schedule if it is legal and better."""
+        nonlocal best, method
+        solved = solve_schedule(
+            G, initial, limits, mission.takeoff, mission.home,
+            [a.icao_code for a in mission.airports], days, seconds,
+        )
+        if solved is None:
+            return False
+        solved = reorder_sorties(G, solved)
+        problems = find_violations(G, solved, limits, mission.takeoff, mission.home)
+        if problems:
+            logger.warning(f"Discarding the routing solver's schedule: {'; '.join(problems)}.")
+            return False
+        if score(solved) >= score(best):
+            return False
+        best, method = solved, "ortools"
+        return True
+
+    if minimize == "time":
+        search(greedy, days, time_limit)
+    else:
+        # Find a short schedule, then repeatedly take away its lightest day
+        # and search for a way to fit that day's items into the others.
+        deadline = time.monotonic() + time_limit
+        search(greedy, days, 0.4 * time_limit)
+        while len(best) > 1:
+            fewer = len(best) - 1
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # The first day may start elsewhere, so it can't be the one removed.
+            lightest = min(range(1, len(best)), key=lambda d: day_hours(G, best[d], limits))
+            initial = [day for d, day in enumerate(best) if d != lightest]
+            if not search(initial, fewer, remaining if fewer == 1 else 0.6 * remaining):
+                break
+    return mission.result(best, issues, method)
+
+
+def plan_sorties(
+    aircraft: Aircraft,
+    result: dict[str, Any],
+    **plan_kwargs: Any,
+) -> list[gpd.GeoDataFrame]:
+    """Compute a flight plan for every sortie in an optimized schedule.
+
+    Each plan runs from one takeoff to the next landing, so refuel stops and
+    overnight stops become separate flights that can be checked, plotted and
+    exported on their own::
+
+        result = greedy_optimize(aircraft, lines, airports, home, max_days=3)
+        for sortie, plan in zip(result["sorties"], plan_sorties(aircraft, result)):
+            to_kml(plan, f"day{sortie.day}_sortie{sortie.number}.kml")
+
+    Each plan is checked with :func:`~hyplan.planning.validate_flight_plan`,
+    using the optimizer's ``max_endurance``, and problems are logged as
+    warnings.  Pass ``validate=False`` to skip that.
+
+    Args:
+        aircraft: The aircraft passed to the optimizer.
+        result: Return value of :func:`greedy_optimize` or
+            :func:`optimize_route`.
+        **plan_kwargs: Extra or replacement arguments for
+            :func:`~hyplan.planning.compute_flight_plan`.  Line offsets, wind
+            and ``takeoff_time`` default to those the optimizer used.  With a
+            ``takeoff_time``, each later day takes off 24 h after the previous
+            one, and a flight after a refuel stop leaves once the flight
+            before it has landed and refueled.
+
+    Returns:
+        One GeoDataFrame per sortie, in the order of ``result["sorties"]``,
+        with ``day`` and ``sortie`` columns added.
+    """
+    options = {**result["planning_options"], **plan_kwargs}
+    first_takeoff = options.pop("takeoff_time")
+    validate = options.pop("validate", True)
+    turnaround_h = result["takeoff_landing_overhead"] + result["refuel_time"]
+
+    plans = []
+    takeoff = first_takeoff
+    previous_day = None
+    for sortie in result["sorties"]:
+        if first_takeoff is not None and sortie.day != previous_day:
+            takeoff = first_takeoff + datetime.timedelta(days=sortie.day - 1)
+        previous_day = sortie.day
+        plan = compute_flight_plan(
+            aircraft,
+            sortie.flight_sequence,
+            takeoff_airport=sortie.takeoff_airport,
+            return_airport=sortie.return_airport,
+            takeoff_time=takeoff,
+            validate=False,
+            **options,
+        )
+        if validate:
+            log_plan_issues(
+                plan, aircraft, max_endurance=result["max_endurance"],
+                label=f"Day {sortie.day}, sortie {sortie.number}",
+            )
+        plan["day"] = sortie.day
+        plan["sortie"] = sortie.number
+        plans.append(plan)
+        if takeoff is not None:
+            takeoff += datetime.timedelta(
+                minutes=float(plan["time_to_segment"].sum()), hours=turnaround_h)
+    return plans
