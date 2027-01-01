@@ -47,6 +47,7 @@ doi:10.2307/2372560
 """
 
 import math
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -448,6 +449,24 @@ class _TrochoidDubins2D:
         """Total traversal time in seconds."""
         return float(self._total_time)
 
+    def sample_times(self) -> np.ndarray[Any, np.dtype[Any]]:
+        """Times (s) that trace the track closely: every 3 degrees of turn.
+
+        A straight part needs only its two ends.
+        """
+        total = self.total_time
+        if self._mode == "bsb":
+            first = self._sol["t1"]
+            second = total - (self._sol["t2pi"] - self._sol["t2"])
+            arcs = [(0.0, first), (second, total)]
+        else:  # the three arcs join up
+            arcs = [(0.0, total)]
+        step = math.radians(3.0) * self.rhomin / self.airspeed
+        times: np.ndarray[Any, np.dtype[Any]] = np.unique(np.concatenate([
+            np.linspace(a, b, max(2, math.ceil((b - a) / step) + 1)) for a, b in arcs
+        ]))
+        return times
+
     @property
     def ground_length(self) -> float:
         """Approximate ground-track length in meters (cached after first access)."""
@@ -533,8 +552,7 @@ class DubinsPath2D:
 
     The reported :attr:`length` is the **air-frame** path length
     (``time = length / TAS`` is the time spent traversing it). In
-    still air this equals the ground-track length; with wind, ground
-    distance is via the sampled :attr:`geometry`.
+    still air this equals :attr:`ground_length`.
     """
 
     def __init__(
@@ -634,6 +652,28 @@ class DubinsPath2D:
     def length(self) -> Quantity:
         """Air-frame path length (``time = length / TAS``)."""
         return self._length_m * ureg.meter
+
+    @property
+    def ground_length(self) -> Quantity:
+        """Length of the track over the ground."""
+        return float(self._ground_table[1][-1]) * ureg.meter
+
+    @cached_property
+    def _ground_table(self) -> tuple[Any, Any]:
+        """Matching air-frame and ground distances (m) along the path."""
+        if self._wind is None or self._length_m <= 0:
+            ends = np.array([0.0, self._length_m])
+            return ends, ends
+        assert isinstance(self._solver, _TrochoidDubins2D)
+        times = self._solver.sample_times()
+        xy = np.array([self._solver.get_coordinates_at(float(t))[:2] for t in times])
+        steps = np.hypot(*np.diff(xy, axis=0).T)
+        return times * self._speed_mps, np.concatenate([[0.0], np.cumsum(steps)])
+
+    def air_distance_at(self, ground_distance_m: float) -> float:
+        """Air-frame distance (m) flown when this far (m) along the ground track."""
+        air, ground = self._ground_table
+        return float(np.interp(ground_distance_m, ground, air))
 
     @property
     def geometry(self) -> LineString:

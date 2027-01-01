@@ -98,6 +98,13 @@
 - Transits flown directly downwind no longer pick up needless turns.
   Rounding could rule out the direct path when the start and end headings
   both matched the wind direction, making the leg several times longer.
+- Legs that climb or descend in wind had the wrong cruise time, and
+  distances that did not add up to the leg.  Air distance and ground
+  distance were mixed; plans now use ground distance throughout.  Times in
+  a headwind go down and in a tailwind go up, and short legs in a tailwind
+  no longer pick up needless spirals.  Still-air plans do not change.
+- `DubinsPath2D` has `ground_length` and `air_distance_at`.  Its `length`
+  is still air distance.
 
 ### Docs
 
