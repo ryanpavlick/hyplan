@@ -60,6 +60,24 @@
 
 ### Bug fixes
 
+- Eight aircraft (`BAS_TwinOtter`, `DLR_HALO`, `FAAM_BAe146`, `NERC_DO228`,
+  `NOAA_GIV`, `NOAA_TwinOtter`, `NOAA_WP3D`, `SAFIRE_ATR42`) had negative
+  descent rates, so descents took negative time or vanished from the plan.
+  Their profiles were fitted again from the original flight data; the rates
+  are the same with the right sign.  Two rates below sea level, which came
+  from bad altitude readings, were removed.  `VerticalProfile` now refuses
+  rates that are not positive.
+- `NASA_GV`, `NASA_GIII`, `NASA_C20A`, `NASA_WB57`, `NASA_C130` and
+  `NASA_P3` used their high-altitude cruise speed at every height, for
+  example 454 kt at 3,000 ft for the G-V.  Their cruise schedules now start
+  at 0 or 5,000 ft, from the original flight data, so low-level legs take
+  longer than before.
+- `KingAir350` has its hand-checked speeds and vertical rates again; raw
+  fits had replaced them in 1.7.0.  The approach speed is 110 kt (was 162)
+  and cruise no longer drops to 203 kt at 25,000 ft.
+- `NOAA_WP3D` has an approach speed of 133 kt (was 216), and `NCAR_GV` a
+  service ceiling of 51,000 ft (was 45,100).  `SAFIRE_ATR42` no longer
+  slows down above 15,000 ft, which came from two flights.
 - A failed or corrupt DEM tile now raises `HyPlanRuntimeError` instead
   of being dropped and the incomplete DEM cached for reuse.  Previously
   merged DEMs are ignored and rebuilt from cached tiles.

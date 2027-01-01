@@ -124,7 +124,7 @@ class NASA_GV(Aircraft):
     """NASA Gulfstream V research aircraft.
 
     Operated by NASA Armstrong Flight Research Center (AFRC).
-    Service ceiling 51,000 ft, cruise speed 500 kt (Mach 0.80).
+    Service ceiling 51,000 ft, cruise speed about 455 kt (Mach 0.80).
     Currently undergoing modifications expected to conclude ~August 2026.
 
     See also:

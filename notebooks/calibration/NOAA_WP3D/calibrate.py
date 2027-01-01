@@ -288,7 +288,7 @@ def main():
             rolls.append(r[r > 5.0])
     roll_p90 = float(pd.concat(rolls).quantile(0.90)) if rolls else float("nan")
 
-    print(f"\nApproach TAS median: {approach_kt:.0f} kt")
+    print(f"\nDescent TAS below 3000 ft: {approach_kt:.0f} kt (not an approach speed)")
     print(f"Service ceiling (op-p99): {ceiling:.0f} ft")
     print(f"Bank angle p90 (|roll|>5°): {roll_p90:.1f}°")
 
@@ -303,7 +303,9 @@ def main():
     path = apply_calibration_to_profile(
         "noaa_wp3d",
         service_ceiling_ft=int(round(ceiling / 100) * 100),
-        approach_speed_kt=int(round(approach_kt)),
+        # The files stop before landing and include low-level science legs, so
+        # the approach speed is the one measured on NASA_P3, the same airframe.
+        approach_speed_kt=133,
         climb_pts=klms,
         cruise_pts=cs,
         descent_pts=ds,

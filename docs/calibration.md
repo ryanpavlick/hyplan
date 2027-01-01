@@ -84,7 +84,7 @@ auto-generated from the live class definitions by
 | Archive / source | Aircraft | Citation | Notes |
 |---|---|---|---|
 | **NASA AFRC IWG1** | `NASA_ER2` | [link](https://www.nasa.gov/centers-and-facilities/armstrong/er-2/) | Armstrong Flight Research Center IWG1 / nav telemetry. Used for ER-2. |
-| **NASA Airborne Science Program archive** | `NASA_GIII`, `NASA_GV`, `NASA_P3`, `NASA_WB57`, `NASA_C130` | [link](https://airbornescience.nasa.gov/data) | Public asp-archive.arc.nasa.gov IWG1 archive. Used for G-III, G-V, WB-57, P-3, C-130. |
+| **NASA Airborne Science Program archive** | `NASA_C130`, `NASA_GIII`, `NASA_GV`, `NASA_P3`, `NASA_WB57` | [link](https://airbornescience.nasa.gov/data) | Public asp-archive.arc.nasa.gov IWG1 archive. Used for G-III, G-V, WB-57, P-3, C-130. |
 | **NASA ICARTT campaign archive** | `KingAirB200` | [link](https://www-air.larc.nasa.gov/missions.htm) | Multi-campaign NASA ICARTT data (ACT-America, DISCOVER-AQ, KORUS-AQ, LMOS). Used for KingAirB200. |
 | **NOAA CSL ICARTT** | `NOAA_WP3D`, `NOAA_TwinOtter` | [link](https://csl.noaa.gov/groups/csl4/measurements/) | ICARTT archive of NOAA Chemical Sciences Laboratory chemistry missions. Used for NOAA_TwinOtter (6 campaigns) and NOAA_WP3D (4 campaigns). |
 | **NASA FIREX-AQ** | `NOAA_TwinOtter` | [link](https://csl.noaa.gov/groups/csl4/measurements/) | Firefighter EXperiment for Air Quality 2019. Used for the original NOAA_TwinOtter calibration. |
@@ -185,13 +185,13 @@ Vref for some types and below for others.
 |---|---|---|---|
 | `NASA_ER2` | 70k ft ✓ | 401 kt @ FL650 (M0.65) ✓ | 130 kt ✓ |
 | `NASA_GIII` | 45k ft ✓ | 472 kt @ FL300 (M0.80) ✓ | 139 kt ✓ |
-| `NASA_GV` | 51k ft ✓ | M0.80 cruise ✓ | 126 kt — below 130-140 Vref; light science fuel state |
-| `NASA_P3` | 27k ft (op-p99 vs 28k brochure) ✓ | 333 kt @ FL200 ✓ | 132 kt ✓ |
-| `NASA_WB57` | 63k ft (op-p99) ✓ | 382 kt @ FL550 (M0.65) ✓ | 117 kt — below 130 Vref; light science fuel state |
-| `NASA_C130` | 28k ft (op-p99 vs 30k brochure) ✓ | 305 kt @ FL200 ✓ | 126 kt ✓ |
+| `NASA_GV` | 51k ft ✓ | M0.80 cruise ✓ | 128 kt — below 130-140 Vref; light science fuel state |
+| `NASA_P3` | 27k ft (op-p99 vs 28k brochure) ✓ | 333 kt @ FL200 ✓ | 133 kt ✓ |
+| `NASA_WB57` | 64k ft (op-p99) ✓ | 384 kt @ FL550 (M0.65) ✓ | 120 kt — below 130 Vref; light science fuel state |
+| `NASA_C130` | 28k ft (op-p99 vs 30k brochure) ✓ | 302 kt @ FL200 ✓ | 145 kt |
 | `KingAirB200` | 30k ft (op-p99 vs 35k brochure) ✓ | 239 kt @ FL250 ✓ | 112 kt — above 100 brochure; mission profile |
 | `NCAR_GV` | 51k ft ✓ | M0.80 ✓ | 141 kt ✓ |
-| `NOAA_WP3D` | 27.6k ft (op-p99 vs 28k) ✓ | 343 kt plateau @ FL200+ ✓ | 132 kt ✓ |
+| `NOAA_WP3D` | 27.6k ft (op-p99 vs 28k) ✓ | 344 kt plateau @ FL200+ ✓ | 133 kt ✓ (from `NASA_P3`, same airframe) |
 | `NOAA_TwinOtter` | 17.5k ft (op-p99 vs 25k brochure) ✓ | 142 kt @ FL100 ✓ | 105 kt — above 75-80 brochure Vref; NOAA mission |
 | `BAS_TwinOtter` | 14.6k ft (polar BL ops) ✓ | 141 kt @ FL100 ✓ | 95 kt — above 75-80 Vref |
 | `FAAM_BAe146` | 34.5k ft vs 35k brochure ✓ | 369 kt @ FL300 (M0.62) — slow vs brochure M0.70; FAAM science profile | 121 kt ✓ |
@@ -218,7 +218,7 @@ where the calibration is on thinner ice.
   hold < 2000 fixes (vs 13k-58k below FL100) and collapse near the
   non-pressurised operating ceiling.  The schedule now clamps to the
   well-sampled FL100 value (~175 KTAS) above FL100.  Approach speed
-  is still slightly above the 80-90 kt brochure Vref, and TAS remains
+  (121 kt) is well above the 80-90 kt brochure Vref, and TAS remains
   wind-triangle reconstructed, so the class stays lower confidence.
 * **`DLR_HALO`** — the cruise schedule no longer reports a flat
   457 kt from FL200.  HALO climbs straight through FL150-FL200 and
@@ -229,6 +229,19 @@ where the calibration is on thinner ice.
   TasSchedule interpolates across the real gap (~354 kt @ FL150,
   ~405 kt @ FL200, 457 kt @ FL250).  The class still ships
   `confidence=0.7` reflecting the single-campaign HALO-AC3 sample.
+
+* **`NOAA_WP3D`** — approach speed is the value measured on `NASA_P3`.
+  The WP-3D files stop before landing and include low-level science
+  legs, so their own descents below 3,000 ft (216 kt) are not approaches.
+* **`NCAR_GV`** and **`NASA_GV`** — the service ceiling is the certified
+  51,000 ft; the sampled flights peaked near 45,000 ft.
+* **`KingAir350`** — speeds and vertical rates are checked by hand against
+  the brochure, because single altitude bins distort the 22-flight fit.
+* **Low-level cruise** — `NASA_GV`, `NASA_GIII`, `NASA_WB57`, `NASA_C130`
+  and `NASA_P3` have cruise points down to 0-5,000 ft, each from at least
+  20 flights.  `NASA_GIII` (and `NASA_C20A`, which copies it) has none
+  between 5,000 ft and FL250, where the speed is interpolated; the 14
+  flights that cruised near 10,000 ft were faster than that (382 kt).
 
 ### Uncalibrated brochure values — reasonableness
 

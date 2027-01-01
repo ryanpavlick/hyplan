@@ -200,7 +200,8 @@ class VerticalProfile:
 
     Args:
         points: List of ``(altitude, rate)`` tuples, both
-            :class:`pint.Quantity`.  Rate should be positive (feet/minute).
+            :class:`pint.Quantity`.  Rate must be positive (feet/minute),
+            for descents too.
         source: Free-text citation for traceability.
     """
 
@@ -220,6 +221,10 @@ class VerticalProfile:
         if len(self.points) >= 2 and not np.all(np.diff(self._alts_ft) > 0):
             raise HyPlanValueError(
                 "VerticalProfile altitudes must be strictly ascending."
+            )
+        if not np.all(np.isfinite(self._rates_fpm) & (self._rates_fpm > 0)):
+            raise HyPlanValueError(
+                "VerticalProfile rates must be positive, for descents too."
             )
 
         n = len(self.points)
