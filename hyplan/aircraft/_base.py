@@ -1870,6 +1870,7 @@ class Aircraft:
           ``end_time``, ``distance``, ``geometry``,
           ``start_lat / start_lon / end_lat / end_lon``,
           ``start_heading / end_heading``.
+          Distances are over the ground (orbits: distance flown).
         * ``dubins_path``: the :class:`DubinsPath2D` instance (also
           accessible via the ``horizontal_path`` key).
         * ``horizontal_path``: alias of ``dubins_path``.
@@ -1946,8 +1947,27 @@ class Aircraft:
             start_waypoint, end_waypoint,
             speed=cruise_tas, bank_angle=bank_deg, wind=wind,
         )
-        L_m = h_path.length.m_as(ureg.meter)
+        # Work in ground distance throughout: that is what _climb and
+        # _descend return.  In wind it differs from h_path.length, which
+        # is air distance (and sets the time flown at cruise TAS).
+        L_m = h_path.ground_length.m_as(ureg.meter)
         L_nmi = L_m / 1852.0
+
+        def sample(ground_m: float) -> tuple[float, float, float]:
+            return h_path.sample_at_distance(h_path.air_distance_at(ground_m))
+
+        def track(start_m: float, end_m: float) -> Any:
+            return h_path.sublinestring(
+                h_path.air_distance_at(start_m), h_path.air_distance_at(end_m),
+                n_samples=n_samples,
+            )
+
+        def cruise_minutes(start_nmi: float, end_nmi: float) -> float:
+            air_m = (
+                h_path.air_distance_at(end_nmi * 1852.0)
+                - h_path.air_distance_at(start_nmi * 1852.0)
+            )
+            return float(air_m / cruise_tas.m_as(ureg.meter / ureg.second) / 60.0)
 
         wind_along_q_climb, wind_along_q_descent = self._resolve_phase_winds(
             start_waypoint, end_waypoint,
@@ -2074,19 +2094,11 @@ class Aircraft:
         if short_climb:
             climb_dist_nmi = 0.0
             cruise_dist_nmi = L_nmi
-            cruise_time_min = (
-                cruise_dist_nmi / cruise_tas_kt * 60.0
-                if cruise_tas_kt > 0
-                else 0.0
-            )
+            cruise_time_min = cruise_minutes(0.0, L_nmi)
         elif short_descent:
             descent_dist_nmi = 0.0
             cruise_dist_nmi = L_nmi
-            cruise_time_min = (
-                cruise_dist_nmi / cruise_tas_kt * 60.0
-                if cruise_tas_kt > 0
-                else 0.0
-            )
+            cruise_time_min = cruise_minutes(0.0, L_nmi)
         elif short_mixed:
             scale = L_nmi / (climb_dist_nmi + descent_dist_nmi)
             climb_dist_nmi *= scale
@@ -2095,11 +2107,8 @@ class Aircraft:
             cruise_time_min = 0.0
         else:
             cruise_dist_nmi = max(0.0, L_nmi - climb_dist_nmi - descent_dist_nmi)
-            cruise_time_min = (
-                cruise_dist_nmi / cruise_tas_kt * 60.0
-                if cruise_tas_kt > 0
-                else 0.0
-            )
+            cruise_time_min = cruise_minutes(
+                climb_dist_nmi, climb_dist_nmi + cruise_dist_nmi)
 
         total_time_min = climb_time_min + cruise_time_min + descent_time_min
 
@@ -2198,15 +2207,15 @@ class Aircraft:
                     sub_d_nmi = sub_d_scaled[i - 1]
                     s_d_m = cum_d_m_climb
                     e_d_m = min(L_m, cum_d_m_climb + sub_d_nmi * nmi_to_m)
-                    s_lat, s_lon, s_hdg = h_path.sample_at_distance(s_d_m)
-                    e_lat, e_lon, e_hdg = h_path.sample_at_distance(e_d_m)
+                    s_lat, s_lon, s_hdg = sample(s_d_m)
+                    e_lat, e_lon, e_hdg = sample(e_d_m)
                     phases[f"climb_{i}"] = {
                         "start_altitude": prev_alt_q,
                         "end_altitude": level_alt,
                         "start_time": (cum_time_min + cum_t_min_climb) * ureg.minute,
                         "end_time": (cum_time_min + cum_t_min_climb + sub_t_min) * ureg.minute,
                         "distance": sub_d_nmi * ureg.nautical_mile,
-                        "geometry": h_path.sublinestring(s_d_m, e_d_m, n_samples=n_samples),
+                        "geometry": track(s_d_m, e_d_m),
                         "start_lat": s_lat, "start_lon": s_lon,
                         "end_lat": e_lat, "end_lon": e_lon,
                         "start_heading": s_hdg, "end_heading": e_hdg,
@@ -2242,8 +2251,8 @@ class Aircraft:
                     sub_d_nmi = sub_d_scaled[-1]
                     s_d_m = cum_d_m_climb
                     e_d_m = min(L_m, cum_d_m_climb + sub_d_nmi * nmi_to_m)
-                    s_lat, s_lon, s_hdg = h_path.sample_at_distance(s_d_m)
-                    e_lat, e_lon, e_hdg = h_path.sample_at_distance(e_d_m)
+                    s_lat, s_lon, s_hdg = sample(s_d_m)
+                    e_lat, e_lon, e_hdg = sample(e_d_m)
                     final_idx = len(climb_pauses_in_range) + 1
                     phases[f"climb_{final_idx}"] = {
                         "start_altitude": prev_alt_q,
@@ -2251,7 +2260,7 @@ class Aircraft:
                         "start_time": (cum_time_min + cum_t_min_climb) * ureg.minute,
                         "end_time": (cum_time_min + cum_t_min_climb + sub_t_min) * ureg.minute,
                         "distance": sub_d_nmi * ureg.nautical_mile,
-                        "geometry": h_path.sublinestring(s_d_m, e_d_m, n_samples=n_samples),
+                        "geometry": track(s_d_m, e_d_m),
                         "start_lat": s_lat, "start_lon": s_lon,
                         "end_lat": e_lat, "end_lon": e_lon,
                         "start_heading": s_hdg, "end_heading": e_hdg,
@@ -2260,15 +2269,15 @@ class Aircraft:
                 cum_dist_m = cum_d_m_climb
             else:
                 end_d_m = climb_dist_nmi * nmi_to_m
-                s_lat, s_lon, s_hdg = h_path.sample_at_distance(0.0)
-                e_lat, e_lon, e_hdg = h_path.sample_at_distance(end_d_m)
+                s_lat, s_lon, s_hdg = sample(0.0)
+                e_lat, e_lon, e_hdg = sample(end_d_m)
                 phases["climb"] = {
                     "start_altitude": start_alt,
                     "end_altitude": cruise_altitude,
                     "start_time": cum_time_min * ureg.minute,
                     "end_time": (cum_time_min + climb_time_min) * ureg.minute,
                     "distance": climb_dist_nmi * ureg.nautical_mile,
-                    "geometry": h_path.sublinestring(0.0, end_d_m, n_samples=n_samples),
+                    "geometry": track(0.0, end_d_m),
                     "start_lat": s_lat, "start_lon": s_lon,
                     "end_lat": e_lat, "end_lon": e_lon,
                     "start_heading": s_hdg, "end_heading": e_hdg,
@@ -2278,15 +2287,15 @@ class Aircraft:
 
         if cruise_time_min > eps or cruise_dist_nmi > eps:
             end_d_m = cum_dist_m + cruise_dist_nmi * nmi_to_m
-            s_lat, s_lon, s_hdg = h_path.sample_at_distance(cum_dist_m)
-            e_lat, e_lon, e_hdg = h_path.sample_at_distance(end_d_m)
+            s_lat, s_lon, s_hdg = sample(cum_dist_m)
+            e_lat, e_lon, e_hdg = sample(end_d_m)
             phases["cruise"] = {
                 "start_altitude": cruise_altitude,
                 "end_altitude": cruise_altitude,
                 "start_time": cum_time_min * ureg.minute,
                 "end_time": (cum_time_min + cruise_time_min) * ureg.minute,
                 "distance": cruise_dist_nmi * ureg.nautical_mile,
-                "geometry": h_path.sublinestring(cum_dist_m, end_d_m, n_samples=n_samples),
+                "geometry": track(cum_dist_m, end_d_m),
                 "start_lat": s_lat, "start_lon": s_lon,
                 "end_lat": e_lat, "end_lon": e_lon,
                 "start_heading": s_hdg, "end_heading": e_hdg,
@@ -2327,15 +2336,15 @@ class Aircraft:
                 }
             else:
                 end_d_m = L_m
-                s_lat, s_lon, s_hdg = h_path.sample_at_distance(cum_dist_m)
-                e_lat, e_lon, e_hdg = h_path.sample_at_distance(end_d_m)
+                s_lat, s_lon, s_hdg = sample(cum_dist_m)
+                e_lat, e_lon, e_hdg = sample(end_d_m)
                 phases["descent"] = {
                     "start_altitude": cruise_altitude,
                     "end_altitude": end_alt,
                     "start_time": cum_time_min * ureg.minute,
                     "end_time": (cum_time_min + descent_time_min) * ureg.minute,
                     "distance": descent_dist_nmi * ureg.nautical_mile,
-                    "geometry": h_path.sublinestring(cum_dist_m, end_d_m, n_samples=n_samples),
+                    "geometry": track(cum_dist_m, end_d_m),
                     "start_lat": s_lat, "start_lon": s_lon,
                     "end_lat": e_lat, "end_lon": e_lon,
                     "start_heading": s_hdg, "end_heading": e_hdg,
@@ -2346,7 +2355,7 @@ class Aircraft:
         # falls into the cruise branch above; if even that is empty
         # (degenerate zero-length path), synthesize a trivial cruise.
         if not phases:
-            s_lat, s_lon, s_hdg = h_path.sample_at_distance(0.0)
+            s_lat, s_lon, s_hdg = sample(0.0)
             phases["cruise"] = {
                 "start_altitude": cruise_altitude,
                 "end_altitude": cruise_altitude,

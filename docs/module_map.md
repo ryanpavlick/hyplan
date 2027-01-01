@@ -188,6 +188,7 @@ publication figures, or producing a campaign artifact.
 **Use it when:** organizing a multi-day or multi-flight survey
 into a coherent, version-controlled artifact.
 
+
 ### Internals
 
 * `hyplan/geometry.py` — geodesic math (Vincenty via `pymap3d`),
