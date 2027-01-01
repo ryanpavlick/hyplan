@@ -126,6 +126,9 @@ plan or isochrone; converting between airspeed conventions.
   spiral / sawtooth / polygon / glint-arc / coordinated-line
   geometries.  Generators in
   [hyplan/flight_patterns.py](hyplan/flight_patterns.py).
+* `FlightBuilder` — builds a flight from maneuvers (take off, turn,
+  climb, cruise climb, spiral) and works out the waypoints.  In
+  [hyplan/maneuvers.py](hyplan/maneuvers.py).
 
 **Use it when:** defining mission geometry; combining or
 modifying flight lines; building a multi-line survey or named

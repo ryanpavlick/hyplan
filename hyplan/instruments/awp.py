@@ -708,7 +708,7 @@ def flag_awp_stable_segments(
     altitude_changes_m: list[float] = []
     stable_flags: list[bool] = []
 
-    always_unstable = {"takeoff", "climb", "descent", "approach", "loiter"}
+    always_unstable = {"takeoff", "climb", "descent", "approach", "loiter", "turn"}
 
     for _, row in flagged.iterrows():
         geom = row.geometry

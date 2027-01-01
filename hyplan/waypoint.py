@@ -41,7 +41,7 @@ class Waypoint:
             name (str, optional): Name of the waypoint. Defaults to None.
             speed (Union[Quantity, float, None], optional): Speed override in m/s or as a pint Quantity. Used for the departing leg. Defaults to None.
             delay (Union[Quantity, float, None], optional): Loiter time at waypoint in seconds or as a pint Quantity. Defaults to None.
-            segment_type (str, optional): Segment type label for the departing leg (e.g. "pattern", "sampling"). Used by compute_flight_plan. Defaults to None.
+            segment_type (str, optional): Segment type label for the departing leg (e.g. "pattern", "sampling"). Used by compute_flight_plan. ``"cruise_climb"`` spreads the altitude change evenly over the whole departing leg instead of climbing first. Defaults to None.
         """
         # Validate latitude and longitude and process geometry
         if not (-90.0 <= latitude <= 90.0):

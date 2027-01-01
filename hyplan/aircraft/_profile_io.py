@@ -12,7 +12,7 @@ Schema (compact, units in field names):
 * ``scalars`` — service_ceiling_ft, approach_speed_kt, range_nmi,
   endurance_hr, useful_payload_lb, stall_speed_cas_kt,
   descent_path_angle_max_deg, climb_path_angle_max_deg (numbers or
-  null).
+  null), and optionally cruise_climb_rate_ft_per_hr.
 * ``climb_schedule`` / ``cruise_schedule`` / ``descent_schedule`` —
   discriminated union: ``{"type": "tas", "points_ft_kt": [[ft, kt],
   …]}`` or ``{"type": "cas_mach", "cas_kt": …, "mach": …,
@@ -154,6 +154,11 @@ def _profile_dict_to_kwargs(raw: dict[str, Any]) -> dict[str, Any]:
     if scalars.get("climb_path_angle_max_deg") is not None:
         kwargs["climb_path_angle_max_deg"] = float(
             scalars["climb_path_angle_max_deg"]
+        )
+
+    if scalars.get("cruise_climb_rate_ft_per_hr") is not None:
+        kwargs["cruise_climb_rate"] = _qty(
+            scalars["cruise_climb_rate_ft_per_hr"], ureg.feet / ureg.hour
         )
 
     if raw.get("approach_profile") is not None:
@@ -378,6 +383,10 @@ def _aircraft_to_profile_dict(ac: Any) -> dict[str, Any]:
         "confidence": _confidence_to_dict(ac.confidence),
         "sources": [_source_to_dict(s) for s in ac.sources],
     }
+    if ac.cruise_climb_rate is not None:
+        out["scalars"]["cruise_climb_rate_ft_per_hr"] = _mag(
+            ac.cruise_climb_rate, ureg.feet / ureg.hour
+        )
     return out
 
 

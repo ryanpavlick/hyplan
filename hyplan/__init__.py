@@ -128,6 +128,7 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "solve_release_for_target", "summarize_trajectories",
         "terminal_velocity_nrd41", "terminal_velocity_sippican_axctd",
     ),
+    ".maneuvers": ("FlightBuilder",),
     ".pattern": ("Pattern",),
     ".planning": (
         "PlanIssue", "compute_concentric_isochrones", "compute_flight_plan",
@@ -325,6 +326,7 @@ if TYPE_CHECKING:
         terminal_velocity_nrd41,
         terminal_velocity_sippican_axctd,
     )
+    from .maneuvers import FlightBuilder
     from .pattern import Pattern
     from .planning import (
         PlanIssue,
@@ -471,6 +473,7 @@ __all__ = [
     "FAAM_BAe146",
     "FAATFRClient",
     # Flight geometry
+    "FlightBuilder",
     "FlightLine",
     "FlightPlanDBClient",
     "FlightPlanTrack",

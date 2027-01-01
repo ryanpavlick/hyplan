@@ -28,6 +28,13 @@
   days.  It returns the same result as `greedy_optimize`, and never a worse
   schedule.  Needs the new `routing` extra
   (`pip install hyplan[routing]`).
+- `FlightBuilder` builds a flight from maneuvers (`takeoff`, `turn`, `fly`,
+  `climb`, `cruise_climb_to`, `spiral`, `hold`, `land` and others), tracking
+  position, heading, altitude and wind, and works out the waypoints.
+- Cruise climbs: a waypoint with `segment_type="cruise_climb"` starts a leg
+  that changes altitude evenly along its length.  `Aircraft` has a new
+  optional `cruise_climb_rate`, set for the ER-2 (280 ft/h, from IWG1 flight
+  logs).
 
 ### Changed
 
