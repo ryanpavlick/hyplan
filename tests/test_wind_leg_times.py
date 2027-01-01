@@ -106,16 +106,46 @@ def test_ground_length_in_wind_matches_a_dense_sum(lon, wind):
         path.length.magnitude / 2, rel=2e-3)
 
 
+def cruise_climb(aircraft, low, high, nmi, speed=None):
+    start = Waypoint(0.0, 0.0, 90.0, low * ureg.feet, speed=speed, segment_type="cruise_climb")
+    end = Waypoint(0.0, nmi / 60.108, 90.0, high * ureg.feet)
+    return compute_flight_plan(aircraft, [start, end])
+
+
+@pytest.mark.parametrize("aircraft, low, high, nmi", [
+    (KingAirB200(), 1_000, 25_000, 1.0), (KingAirB200(), 1_000, 25_000, 0.0),
+    (KingAirB200(), 25_000, 1_000, 1.0), (NASA_ER2(), 40_000, 65_000, 10.0)])
+def test_impossible_cruise_climb_warns(caplog, aircraft, low, high, nmi):
+    plan = cruise_climb(aircraft, low, high, nmi)
+    assert "Make the leg longer" in caplog.text
+    solve = aircraft._climb if high > low else aircraft._descend
+    needed = solve(low * ureg.feet, high * ureg.feet)[0].m_as(ureg.minute)
+    assert plan.time_to_segment.sum() == pytest.approx(needed)
+
+
+def test_slow_cruise_climb_keeps_cruise_speed(caplog):
+    er2 = NASA_ER2()
+    plan = cruise_climb(er2, 60_000, 60_280, 400.0)
+    assert "Make the leg longer" not in caplog.text
+    speed = er2.cruise_speed_at(60_140 * ureg.feet).m_as(ureg.knot)
+    assert plan.time_to_segment.sum() == pytest.approx(400.0 / speed * 60.0, rel=2e-3)
+
+
 def test_line_end_keeps_its_own_speed():
     """The end waypoint's speed is for the leg that leaves the line."""
     alt = 60_000 * ureg.feet
     fast = 200 * ureg.meter / ureg.second
     line = FlightLine(
         Waypoint(0.0, 0.0, 90.0, alt, speed=70 * ureg.meter / ureg.second),
-        Waypoint(0.0, 0.5, 90.0, alt, speed=fast))
+        Waypoint(0.0, 0.5, 90.0, alt, speed=fast, segment_type="cruise_climb"))
     longer = line.offset_along(1000 * ureg.meter, 1000 * ureg.meter)
     assert longer.waypoint1.speed.m_as("meter/second") == pytest.approx(70)
     assert longer.waypoint2.speed.m_as("meter/second") == pytest.approx(200)
+    plan = compute_flight_plan(
+        NASA_ER2(), [line, Waypoint(0.0, 2.5, 90.0, 60_200 * ureg.feet)])
+    leg = plan[plan.segment_type == "cruise_climb"].iloc[0]
+    assert leg["distance"] / leg["time_to_segment"] * 60 == pytest.approx(
+        fast.m_as(ureg.knot), rel=1e-3)
 
 
 def test_a_lines_own_speed_is_used():

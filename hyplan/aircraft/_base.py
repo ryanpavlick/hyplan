@@ -581,6 +581,11 @@ class Aircraft:
             ``climb_profile`` is tuned to absorb.  Pure metadata in
             v1.5 — names the absorption posture so it's queryable
             rather than buried in comments.
+        cruise_climb_rate: Typical rate at which the aircraft drifts
+            upward in cruise as it burns fuel.  Used by
+            :meth:`FlightBuilder.cruise_climb_to
+            <hyplan.maneuvers.FlightBuilder.cruise_climb_to>`.
+            ``None`` when no value is available.
         calibration_status: Provenance label for the performance
             model.  One of:
 
@@ -628,6 +633,7 @@ class Aircraft:
         typical_climb_out: ClimbOutPolicy | None = None,
         stall_speed_cas: Quantity | None = None,
         calibration_status: Literal["calibrated", "inferred", "uncalibrated"] = "uncalibrated",
+        cruise_climb_rate: Quantity | None = None,
     ):
         if not isinstance(aircraft_type, str):
             raise HyPlanTypeError("Aircraft type must be a string.")
@@ -698,6 +704,12 @@ class Aircraft:
                 "climb_path_angle_max_deg must be positive."
             )
         self.climb_path_angle_max_deg = climb_path_angle_max_deg
+
+        if cruise_climb_rate is not None:
+            cruise_climb_rate = cruise_climb_rate.to(ureg.feet / ureg.hour)
+            if cruise_climb_rate.magnitude <= 0:
+                raise HyPlanValueError("cruise_climb_rate must be positive.")
+        self.cruise_climb_rate = cruise_climb_rate
 
         # Typical pre-cruise climb-out policy.  Pure metadata in
         # Phase 1 — names what `climb_profile` is calibrated to absorb

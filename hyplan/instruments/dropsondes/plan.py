@@ -85,7 +85,7 @@ class DropsondePlan:
         takeoff_time: _dt.datetime,
         spacing: Quantity | None = None,
         spacing_time: Quantity | None = None,
-        segment_types: tuple[str, ...] = ("flight_line", "transit"),
+        segment_types: tuple[str, ...] = ("flight_line", "transit", "cruise_climb"),
         min_release_altitude: Quantity | None = None,
         surface_elevation_msl: Quantity | None = None,
         target_polygon: shapely.geometry.Polygon | None = None,

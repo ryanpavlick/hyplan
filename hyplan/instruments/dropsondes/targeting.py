@@ -155,7 +155,7 @@ def solve_release_for_target(
     wind_field: WindField,
     aircraft: Aircraft | None = None,
     search_window: tuple[_dt.datetime, _dt.datetime] | None = None,
-    segment_types: tuple[str, ...] = ("flight_line", "transit"),
+    segment_types: tuple[str, ...] = ("flight_line", "transit", "cruise_climb"),
     coarse_step: Quantity = 10 * ureg.second,
     tolerance: Quantity = 100 * ureg.meter,
     max_iter: int = 30,

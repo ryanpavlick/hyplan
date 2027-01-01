@@ -27,6 +27,7 @@ HyPlan helps scientists and engineers design remote sensing flight missions. It 
 
 - **Flight planning** — Define flight lines, generate multi-line coverage patterns, and compute complete mission plans with takeoff, transit, data collection, and landing segments
 - **Pattern workflows** — Build reusable racetrack, rosette, polygon, sawtooth, spiral, and glint-arc patterns as first-class objects that can be edited, serialized, re-planned, translated, rotated, or anchored relative to another waypoint
+- **Maneuver-based planning** — Describe a flight as steps (take off, turn left 90°, fly 200 km, cruise climb, spiral down) and let `FlightBuilder` work out the waypoints
 - **Flight optimization** — Automatically order flight lines with multi-day scheduling, endurance constraints, and refueling stops
 - **Wind-aware isochrones** — Compute reachability boundaries from a base airport given an aircraft, time budget, and wind field; supports refuel-extended reach with two-clock budget tracking, single-target spot checks, and multi-budget concentric contours; static (Cartopy) and interactive (Folium) plotters
 - **Sensor modeling** — Pre-configured NASA instruments (AVIRIS-3, AVIRIS-5, HyTES, HyTES-2, PRISM, MASTER, and more) with ground sample distance and swath calculations
