@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pymap3d.vincenty
 from pint import Quantity
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
 
 from . import flight_line, terrain
 from .exceptions import HyPlanValueError
@@ -322,6 +322,8 @@ def box_around_polygon_terrain(
     safe_altitude: Quantity = ureg.Quantity(300, "meter"),
     min_line_length: Quantity = ureg.Quantity(200, "meter"),
     target_agl: Quantity | None = None,
+    dem_file: str | None = None,
+    terrain_buffer: Quantity = ureg.Quantity(10, "kilometer"),
 ) -> list[flight_line.FlightLine]:
     """Generate terrain-aware flight lines covering a polygon.
 
@@ -374,14 +376,23 @@ def box_around_polygon_terrain(
             ``polygon``. Useful when the bounding box and the clip boundary
             differ (e.g. when delegating from :func:`box_around_center_terrain`).
         safe_altitude: Minimum required clearance above terrain.  In Mode 2
-            this is checked globally; in Mode 3 it is checked per line against
-            the maximum terrain elevation along that line's nadir track.
+            this is checked against the highest terrain within
+            ``terrain_buffer`` of the survey box; in Mode 3 it is checked per
+            line against the maximum terrain elevation along that line's
+            nadir track.
         min_line_length: Drop clipped segments shorter than this value.
         target_agl: Desired altitude above ground level for Mode 3.  When
             provided each flight line receives an individual ``altitude_msl``
             computed as ``mean nadir terrain + target_agl``, and the
             caller-supplied ``altitude_msl`` is used only as the
             box-geometry reference.
+        dem_file: Path to a DEM GeoTIFF (EPSG:4326, meters) to use instead of
+            downloading Copernicus GLO-30 tiles.  Must cover the survey box.
+        terrain_buffer: Margin around the survey box included in the Mode 2
+            clearance check.  The 10 km default covers the 5 nmi run-in that
+            ``compute_flight_plan`` adds to each line, but not necessarily
+            turns or transits beyond it.  Terrain outside the buffer is
+            **not** checked.
 
     Returns:
         List of :class:`~hyplan.flight_line.FlightLine` objects with
@@ -389,8 +400,8 @@ def box_around_polygon_terrain(
         ``altitude_msl`` derived from local terrain.
 
     Raises:
-        HyPlanValueError: For invalid inputs, or insufficient terrain
-            clearance in Mode 2.
+        HyPlanValueError: For invalid inputs, a ``dem_file`` that does not
+            cover the survey box, or insufficient terrain clearance in Mode 2.
     """
     if not isinstance(polygon, Polygon):
         raise HyPlanValueError("polygon must be a Shapely Polygon.")
@@ -428,11 +439,36 @@ def box_around_polygon_terrain(
     mode3             = target_agl is not None
     target_agl_m      = target_agl.m_as("meter") if mode3 else None  # type: ignore[union-attr]  # mode3 guards Optional Quantity
 
-    dem_file = _generate_box_dem(lat0, lon0, azimuth, box_length_m, box_width_m)
+    buffer_m          = terrain_buffer.m_as("meter")
+    if buffer_m < 0:
+        raise HyPlanValueError("terrain_buffer must not be negative.")
+
+    # Survey box plus buffer: the area whose terrain limits the altitude.
+    clearance_length_m = box_length_m + 2 * buffer_m
+    clearance_width_m  = box_width_m + 2 * buffer_m
+    clearance_area = _rectangle_polygon(
+        lat0, lon0, azimuth, clearance_length_m, clearance_width_m
+    )
+
+    if dem_file is None:
+        dem_file = _generate_box_dem(
+            lat0, lon0, azimuth, clearance_length_m, clearance_width_m
+        )
+    else:
+        dem_extent = box(*terrain.load_dem(dem_file).bounds)
+        survey_box = _rectangle_polygon(lat0, lon0, azimuth, box_length_m, box_width_m)
+        if not dem_extent.covers(survey_box):
+            raise HyPlanValueError(f"dem_file does not cover the survey box: {dem_file}")
+        if not mode3 and not dem_extent.covers(clearance_area):
+            logger.warning(
+                "dem_file does not cover the full terrain_buffer around the survey "
+                "box; clearance is checked only where the DEM has data."
+            )
 
     if not mode3:
-        # Mode 2: single fixed altitude — check global terrain clearance up front
-        _, max_elev = terrain.get_min_max_elevations(dem_file)
+        # Mode 2: single fixed altitude — check terrain clearance up front,
+        # ignoring distant terrain that merely shares a 1-degree DEM tile.
+        _, max_elev = terrain.get_min_max_elevations(dem_file, clearance_area)
         clearance = altitude_msl.m_as("meter") - max_elev
         if clearance < safe_altitude_m:
             raise HyPlanValueError(
@@ -635,6 +671,8 @@ def box_around_center_terrain(
     polygon: Polygon | None = None,
     min_line_length: Quantity = ureg.Quantity(200, "meter"),
     target_agl: Quantity | None = None,
+    dem_file: str | None = None,
+    terrain_buffer: Quantity = ureg.Quantity(10, "kilometer"),
 ) -> list[flight_line.FlightLine]:
     """Create terrain-aware flight lines around an explicit center point.
 
@@ -661,13 +699,18 @@ def box_around_center_terrain(
         start_numbering: Starting number for flight line naming.
         overlap: Percentage overlap between adjacent swaths (0–100).
         alternate_direction: Whether to alternate flight line directions.
-        safe_altitude: Minimum clearance above terrain (Mode 2: global;
-            Mode 3: per-line against local max terrain).
+        safe_altitude: Minimum clearance above terrain (Mode 2: highest
+            terrain within ``terrain_buffer`` of the box; Mode 3: per-line
+            against local max terrain).
         polygon: Optional polygon to clip flight lines to.
         min_line_length: Minimum flight line length after clipping.
         target_agl: Desired altitude above ground level for Mode 3.
             When provided each flight line receives an individual
             ``altitude_msl`` computed as ``mean nadir terrain + target_agl``.
+        dem_file: Path to a DEM GeoTIFF to use instead of downloading one.
+            See :func:`box_around_polygon_terrain`.
+        terrain_buffer: Margin around the box included in the Mode 2
+            clearance check.  See :func:`box_around_polygon_terrain`.
 
     Returns:
         A list of FlightLine objects with terrain-aware spacing.
@@ -706,4 +749,6 @@ def box_around_center_terrain(
         safe_altitude=safe_altitude,
         min_line_length=min_line_length,
         target_agl=target_agl,
+        dem_file=dem_file,
+        terrain_buffer=terrain_buffer,
     )

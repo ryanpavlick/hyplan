@@ -150,6 +150,12 @@ def download_dem_files(lon_min: float, lat_min: float, lon_max: float, lat_max: 
 
     Returns:
         List[str]: List of local file paths to the downloaded DEM tiles.
+            Empty when no tiles exist for the area (e.g. open ocean).
+
+    Raises:
+        HyPlanRuntimeError: If any tile that should exist could not be
+            downloaded or is corrupt.  Tiles that did succeed stay cached,
+            so calling again only fetches the missing ones.
     """
     localdem_dir = os.path.join(get_cache_root(), "localdem")
     os.makedirs(localdem_dir, exist_ok=True)
@@ -167,6 +173,7 @@ def download_dem_files(lon_min: float, lat_min: float, lon_max: float, lat_max: 
         return []
 
     downloaded_files = []
+    failed_tiles = []
     with ThreadPoolExecutor() as executor:
         futures = {}
         for tile in matching_tiles:
@@ -184,6 +191,7 @@ def download_dem_files(lon_min: float, lat_min: float, lon_max: float, lat_max: 
                 downloaded_files.append(tile_file)
             except Exception as e:
                 logger.error(f"Error downloading tile {tile_file}: {e}")
+                failed_tiles.append(Path(tile_file).stem)
 
     # Validate tiles — remove corrupt files so they re-download next time
     valid_files = []
@@ -197,6 +205,16 @@ def download_dem_files(lon_min: float, lat_min: float, lon_max: float, lat_max: 
                 f"Corrupt DEM tile detected, removing: {tile_file}"
             )
             os.remove(tile_file)
+            failed_tiles.append(Path(tile_file).stem)
+
+    # Never return a partial set: callers would merge it into a DEM with
+    # silently missing terrain.
+    if failed_tiles:
+        raise HyPlanRuntimeError(
+            f"{len(failed_tiles)} of {len(matching_tiles)} DEM tile(s) could not be "
+            f"downloaded or were corrupt: {', '.join(sorted(failed_tiles))}. "
+            "Try again to fetch only the missing tiles."
+        )
 
     return valid_files
 
@@ -220,6 +238,9 @@ def merge_tiles(output_filename: str, tile_file_list: list[str]) -> None:
     if invalid_tiles:
         raise HyPlanValueError(f"Invalid or missing raster files: {invalid_tiles}")
 
+    # Write to a temp file, then rename, so an interrupted merge cannot leave
+    # a truncated DEM in the cache.
+    tmp_filename = f"{output_filename}.{os.getpid()}.tmp"
     try:
         logger.info(f"Merging {len(tile_file_list)} tiles into {output_filename}")
         datasets = [rasterio.open(p) for p in tile_file_list]
@@ -236,10 +257,13 @@ def merge_tiles(output_filename: str, tile_file_list: list[str]) -> None:
             "crs": "EPSG:4326",
             "transform": merged_transform,
         }
-        with rasterio.open(output_filename, "w", **profile) as dst:
+        with rasterio.open(tmp_filename, "w", **profile) as dst:
             dst.write(merged)
+        os.replace(tmp_filename, output_filename)
         logger.info(f"Successfully merged tiles into {output_filename}")
     except Exception as e:
+        if os.path.exists(tmp_filename):
+            os.remove(tmp_filename)
         logger.error(f"Failed to merge tiles: {e}")
         raise HyPlanRuntimeError(f"Tile merging failed: {e}") from e
 
@@ -252,10 +276,12 @@ def generate_demfile(latitude: np.ndarray[Any, np.dtype[Any]], longitude: np.nda
     lon_min, lon_max = np.min(longitude) - 0.1, np.max(longitude) + 0.1
     lat_min, lat_max = np.min(latitude) - 0.1, np.max(latitude) + 0.1
 
-    # Use rounded float values to create unique cache keys for different extents
+    # Use rounded float values to create unique cache keys for different extents.
+    # The "_v2" suffix retires files written by versions that could cache a
+    # DEM with missing tiles.
     cache_filename = os.path.join(
         dem_cache_dir,
-        f"{lat_min:.2f}_{lon_min:.2f}_{lat_max:.2f}_{lon_max:.2f}.tif"
+        f"{lat_min:.2f}_{lon_min:.2f}_{lat_max:.2f}_{lon_max:.2f}_v2.tif"
     )
     if os.path.exists(cache_filename):
         logger.info(f"Using cached DEM file: {cache_filename}")

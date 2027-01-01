@@ -92,7 +92,9 @@ def compute_flight_plan(
       - "transit" for level flight,
       - "descent" for descending flight,
       - "flight_line" for dedicated flight line segments,
-      - "approach" for the final descending phase into the return airport.
+      - "approach" for the terminal segment into the return airport, when the
+        aircraft defines an ``approach_profile`` (otherwise the final
+        descent to the runway is labeled "descent").
 
     Args:
         aircraft: Aircraft performance model used for timing.

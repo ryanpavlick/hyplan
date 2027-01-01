@@ -548,3 +548,125 @@ class TestTerrainAspectAzimuth:
         )
         azimuth = terrain_aspect_azimuth(box(9.98, 59.98, 10.02, 60.02), dem_file=path)
         assert azimuth == pytest.approx(45.0, abs=3.0)
+
+
+# ---------------------------------------------------------------------------
+# DEM download failures must not be cached
+# ---------------------------------------------------------------------------
+
+class TestGenerateDemfileFailures:
+    WEST = "Copernicus_DSM_COG_10_N38_00_W107_00_DEM"
+    EAST = "Copernicus_DSM_COG_10_N38_00_W106_00_DEM"
+    LATS = np.array([38.5, 38.6])
+    LONS = np.array([-106.3, -105.7])  # spans both tiles
+
+    @pytest.fixture
+    def cache(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HYPLAN_CACHE_ROOT", str(tmp_path))
+        localdem = tmp_path / "localdem"
+        localdem.mkdir()
+        (localdem / "tileList.txt").write_text(f"{self.WEST}\n{self.EAST}\n")
+        return tmp_path
+
+    def _fake_download(self, calls, fail=()):
+        def download(path, url, **kwargs):
+            tile = os.path.basename(path)[:-len(".tif")]
+            calls.append(tile)
+            if tile in fail:
+                raise OSError("503 Service Unavailable")
+            west = tile == self.WEST
+            _write_synthetic_dem(
+                path, 38.5, -106.5 if west else -105.5,
+                lambda r, c: 1000.0 if west else 4000.0, size=1000,
+            )
+        return download
+
+    def test_failed_tile_raises_then_retry_recovers(self, cache, monkeypatch):
+        from hyplan.exceptions import HyPlanRuntimeError
+        from hyplan.terrain import generate_demfile, get_elevations
+
+        calls = []
+        monkeypatch.setattr(
+            "hyplan.terrain.io.download_file", self._fake_download(calls, fail={self.EAST}))
+        with pytest.raises(HyPlanRuntimeError, match=self.EAST):
+            generate_demfile(self.LATS, self.LONS)
+        assert not list((cache / "dem_cache").iterdir())
+
+        calls.clear()
+        monkeypatch.setattr("hyplan.terrain.io.download_file", self._fake_download(calls))
+        dem = generate_demfile(self.LATS, self.LONS)
+        assert calls == [self.EAST]  # the good tile was kept
+        np.testing.assert_allclose(get_elevations(self.LATS, self.LONS, dem), [1000, 4000])
+
+    def test_corrupt_tile_raises_and_is_removed(self, cache, monkeypatch):
+        from hyplan.exceptions import HyPlanRuntimeError
+        from hyplan.terrain import generate_demfile
+
+        corrupt = cache / "localdem" / f"{self.EAST}.tif"
+        corrupt.write_bytes(b"not a tiff")
+        monkeypatch.setattr("hyplan.terrain.io.download_file", self._fake_download([]))
+        with pytest.raises(HyPlanRuntimeError, match=self.EAST):
+            generate_demfile(self.LATS, self.LONS)
+        assert not corrupt.exists()
+
+    def test_dem_cached_by_older_version_is_ignored(self, cache, monkeypatch):
+        from hyplan.terrain import generate_demfile
+
+        old = cache / "dem_cache" / "38.40_-106.40_38.70_-105.60.tif"
+        old.parent.mkdir()
+        old.write_bytes(b"possibly partial")
+        monkeypatch.setattr("hyplan.terrain.io.download_file", self._fake_download([]))
+        assert generate_demfile(self.LATS, self.LONS) != str(old)
+
+    def test_interrupted_merge_leaves_no_file(self, tmp_path, monkeypatch):
+        from hyplan.exceptions import HyPlanRuntimeError
+
+        tile = str(tmp_path / "tile.tif")
+        _write_synthetic_dem(tile, 34.0, -118.0, lambda r, c: 1.0)
+        out = tmp_path / "out" / "merged.tif"
+        out.parent.mkdir()
+
+        def boom(*args):
+            raise OSError("disk full")
+        monkeypatch.setattr("hyplan.terrain.io.os.replace", boom)
+        with pytest.raises(HyPlanRuntimeError):
+            merge_tiles(str(out), [tile])
+        assert not list(out.parent.iterdir())
+
+
+class TestMinMaxElevationsInPolygon:
+    @pytest.fixture
+    def dem(self, tmp_path):
+        # 0.1 deg square around (34, -118): 100 m, with a peak in the NW corner.
+        path = str(tmp_path / "peak.tif")
+        _write_synthetic_dem(
+            path, 34.0, -118.0, lambda r, c: 3000.0 if r < 10 and c < 10 else 100.0)
+        return path
+
+    def test_polygon_limits_the_search(self, dem):
+        from shapely.geometry import box
+
+        from hyplan.terrain import get_min_max_elevations
+
+        assert get_min_max_elevations(dem) == (100.0, 3000.0)
+        assert get_min_max_elevations(dem, box(-118.01, 33.99, -117.99, 34.01)) == (100.0, 100.0)
+        assert get_min_max_elevations(dem, box(-118.2, 33.9, -117.99, 34.2)) == (100.0, 3000.0)
+        # Smaller than a pixel still samples the pixel it touches.
+        assert get_min_max_elevations(
+            dem, box(-118.0453, 34.0452, -118.0452, 34.0453)) == (3000.0, 3000.0)
+
+    def test_ignores_nodata_and_raises_when_empty(self, tmp_path):
+        import rasterio
+        from shapely.geometry import box
+
+        from hyplan.exceptions import HyPlanValueError
+        from hyplan.terrain import get_min_max_elevations
+
+        path = str(tmp_path / "nodata.tif")
+        _write_synthetic_dem(path, 34.0, -118.0, lambda r, c: -9999.0 if c < 50 else 250.0)
+        with rasterio.open(path, "r+") as ds:
+            ds.nodata = -9999.0
+        assert get_min_max_elevations(path, box(-118.02, 33.99, -117.98, 34.01)) == (250.0, 250.0)
+        for empty in (box(-118.04, 33.99, -118.01, 34.01), box(10, 10, 11, 11)):
+            with pytest.raises(HyPlanValueError, match="no valid elevations"):
+                get_min_max_elevations(path, empty)
