@@ -37,6 +37,12 @@
 - `compute_flight_plan` documents that the "approach" segment type
   requires an aircraft with an `approach_profile`.
 
+### Bug fixes
+
+- Transits flown directly downwind no longer pick up needless turns.
+  Rounding could rule out the direct path when the start and end headings
+  both matched the wind direction, making the leg several times longer.
+
 ## v1.12.0 — 2026-10-20
 
 Feature release: adds the HyTES 2.0 thermal imager, refines the

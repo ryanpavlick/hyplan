@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pytest
 
+from hyplan._trochoid_solver import solve_trochoid
 from hyplan.dubins3d import DubinsPath2D, _Dubins2D, _TrochoidDubins2D
 from hyplan.exceptions import HyPlanRuntimeError, HyPlanValueError
 from hyplan.waypoint import Waypoint
@@ -224,6 +225,33 @@ class TestTrochoidDubins2D:
         # Both methods solve the same physical problem; they should
         # agree to within numerical noise.
         assert abs(tro_sol["total_time"] - t_air) / t_air < 1e-3
+
+
+class TestStraightLegInWind:
+    """Aligned start and end headings need no turns, whatever the wind."""
+
+    @pytest.mark.parametrize("wind_offset_deg", [0, 45, 90, 180, 270])
+    def test_flies_straight(self, wind_offset_deg):
+        # Downwind (offset 0) used to add turns at some bearings: the path
+        # direction is then 0 in the wind frame, and rounding made it ~360.
+        airspeed, wind, distance = 130.0, 25.0, 30e3
+        offset = math.radians(wind_offset_deg)
+        crab = math.asin(wind * math.sin(offset) / airspeed)
+        expected = distance / (wind * math.cos(offset) + airspeed * math.cos(crab))
+        detours = []
+        for degrees in range(360):
+            track = math.radians(degrees)
+            heading = track - crab
+            best = solve_trochoid(
+                np.array([0.0, 0.0, heading]),
+                np.array([distance * math.cos(track), distance * math.sin(track), heading]),
+                rhomin=3000.0, airspeed=airspeed,
+                wind_u=wind * math.cos(track + offset),
+                wind_v=wind * math.sin(track + offset),
+            )
+            if best["total_time"] != pytest.approx(expected, rel=1e-4):
+                detours.append((degrees, best["total_time"] / expected))
+        assert detours == []
 
 
 class TestDubinsPath2DSpeedValidation:
