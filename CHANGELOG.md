@@ -10,6 +10,24 @@
 - `dem_file` and `terrain_buffer` arguments on
   `box_around_polygon_terrain` and `box_around_center_terrain`, and an
   optional `polygon` argument on `get_min_max_elevations`.
+- `greedy_optimize` returns `"sorties"`, a list of `Sortie` objects (one
+  per takeoff-to-landing flight), and `plan_sorties(aircraft, result)`
+  computes a flight plan for each.  Previously only one flat
+  `flight_sequence` was returned, so refuel stops and day breaks were
+  lost when it was passed to `compute_flight_plan`.
+- `validate_flight_plan` checks a sortie against endurance (with optional
+  reserve), service ceiling and, on request, terrain clearance.
+- `greedy_optimize` and `build_graph` accept `start_offset`, `end_offset`,
+  `wind_speed`, `wind_direction`, `wind_source` and `takeoff_time`, as in
+  `compute_flight_plan`.
+- `greedy_optimize` shortens each flight with 2-opt and or-opt moves after
+  building the schedule.  Pass `improve=False` for the plain
+  nearest-neighbor order.
+- `optimize_route` optimizes the whole schedule with the OR-Tools routing
+  solver, for the least total time or, with `minimize="days"`, the fewest
+  days.  It returns the same result as `greedy_optimize`, and never a worse
+  schedule.  Needs the new `routing` extra
+  (`pip install hyplan[routing]`).
 
 ### Changed
 
@@ -23,6 +41,22 @@
   10 km) of the survey box, not whole 1-degree DEM tiles.  Distant peaks
   no longer block low-altitude surveys, but terrain beyond the buffer is
   no longer checked ([#10](https://github.com/ryanpavlick/hyplan/issues/10)).
+- **Optimizer times and line orders will change.**  The optimizer now
+  includes the 5 nmi run-in and 1 nmi run-out that `compute_flight_plan`
+  adds to each line.  Pass `start_offset=0, end_offset=0` to both to leave
+  them out.
+- **The default schedule can now span several days.**  `greedy_optimize`
+  defaults to 8-hour days (or one tank of fuel, if longer) with refueling,
+  and as many days as needed.  It used to default to one day of at most
+  one tank, leaving the rest unflown.  Pass `max_days=1` and
+  `max_daily_flight_time` to restore that.
+- `greedy_optimize` names items it could not schedule in `"issues"` and
+  logs a warning.
+- `greedy_optimize` adds the takeoff and return airports to `airports` if
+  they are missing.  They can then also be used for refueling.
+- `compute_flight_plan` and `plan_sorties` check endurance and service
+  ceiling by default and log a warning for each problem.  Pass
+  `validate=False` to turn this off.
 
 ### Bug fixes
 
@@ -31,6 +65,18 @@
   merged DEMs are ignored and rebuilt from cached tiles.
 - Merged DEMs are written atomically, so an interrupted merge cannot
   leave a truncated file in the cache.
+- The optimizer costed turns onto and off reversed flight lines using the
+  line's forward heading.  It now uses the heading flown, which can change
+  the chosen order.
+- The optimizer checked `max_daily_flight_time` against the nearest
+  airport instead of the day's return airport, so days could overrun when
+  another airport was closer to the lines.
+- Airport-to-airport legs in the optimizer were costed as level flight at
+  field elevation.  They now climb to a cruise altitude.
+- The optimizer now counts waypoint speed overrides and loiters inside
+  patterns.
+- `items_skipped` and `lines_skipped` are in input order instead of a
+  random order that changed between runs.
 - Transits flown directly downwind no longer pick up needless turns.
   Rounding could rule out the direct path when the start and end headings
   both matched the wind direction, making the leg several times longer.

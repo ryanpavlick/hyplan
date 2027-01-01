@@ -32,6 +32,7 @@ from ..winds.utils import (
     _resolve_wind_uv,
 )
 from .segments import _direct_segment_record, process_flight_phase
+from .validation import log_plan_issues
 
 if TYPE_CHECKING:
     from ..aircraft import ClimbPlan
@@ -68,6 +69,36 @@ def expand_sequence(
     return expanded
 
 
+def _validate_wind_args(
+    wind_speed: Quantity | None,
+    wind_direction: float | None,
+    wind_source: WindField | None,
+    takeoff_time: datetime.datetime | None,
+) -> None:
+    """Raise if the wind arguments are incomplete or contradictory."""
+    if wind_source is not None and wind_speed is not None:
+        raise HyPlanValueError(
+            "Cannot specify both wind_source and wind_speed/wind_direction. "
+            "Use one or the other."
+        )
+    if wind_speed is not None and wind_speed.magnitude != 0 and wind_direction is None:
+        raise HyPlanValueError(
+            "wind_direction is required when wind_speed is non-zero"
+        )
+    if wind_direction is not None and wind_speed is None:
+        raise HyPlanValueError(
+            "wind_speed is required when wind_direction is set"
+        )
+    # Gridded wind fields need takeoff_time; simple fields do not
+    if wind_source is not None and takeoff_time is None:
+        from ..winds.gridded import _GriddedWindField
+        if isinstance(wind_source, _GriddedWindField):
+            raise HyPlanValueError(
+                "takeoff_time is required when using a gridded wind field "
+                "(MERRA2WindField, GMAOWindField, GFSWindField)."
+            )
+
+
 def compute_flight_plan(
     aircraft: Aircraft,
     flight_sequence: list[FlightLine | Waypoint | Pattern],
@@ -82,6 +113,7 @@ def compute_flight_plan(
     climb_plan: ClimbPlan | str | None = "auto",
     wind_sampling: str = "cruise_midpoint",
     n_samples: int = 20,
+    validate: bool = True,
 ) -> gpd.GeoDataFrame:
     """
     Compute a flight plan with segment classifications.
@@ -169,6 +201,10 @@ def compute_flight_plan(
             plotted output (e.g. ``n_samples=80`` removes visible
             polygonalization on tight Dubins arcs); has no effect on
             timing, which is computed analytically.
+        validate: Check the plan against the aircraft's endurance and service
+            ceiling, and log a warning for each problem.  Terrain is not
+            checked here because that may download elevation data; use
+            :func:`~hyplan.planning.validate_flight_plan` for that.
     """
     if wind_sampling not in ("cruise_midpoint", "phase_midpoint"):
         raise HyPlanValueError(
@@ -189,28 +225,7 @@ def compute_flight_plan(
             if aircraft.typical_climb_out is not None
             else None
         )
-    # Validate wind parameter combinations
-    if wind_source is not None and wind_speed is not None:
-        raise HyPlanValueError(
-            "Cannot specify both wind_source and wind_speed/wind_direction. "
-            "Use one or the other."
-        )
-    if wind_speed is not None and wind_speed.magnitude != 0 and wind_direction is None:
-        raise HyPlanValueError(
-            "wind_direction is required when wind_speed is non-zero"
-        )
-    if wind_direction is not None and wind_speed is None:
-        raise HyPlanValueError(
-            "wind_speed is required when wind_direction is set"
-        )
-    # Gridded wind fields need takeoff_time; simple fields do not
-    if wind_source is not None and takeoff_time is None:
-        from ..winds.gridded import _GriddedWindField
-        if isinstance(wind_source, _GriddedWindField):
-            raise HyPlanValueError(
-                "takeoff_time is required when using a gridded wind field "
-                "(MERRA2WindField, GMAOWindField, GFSWindField)."
-            )
+    _validate_wind_args(wind_speed, wind_direction, wind_source, takeoff_time)
 
     # Cumulative elapsed time for wind queries
     cumulative_minutes = 0.0
@@ -384,7 +399,10 @@ def compute_flight_plan(
 
     # Create and return the GeoDataFrame.
     df = pd.DataFrame(records)
-    return gpd.GeoDataFrame(df, geometry=df["geometry"], crs="EPSG:4326")
+    plan = gpd.GeoDataFrame(df, geometry=df["geometry"], crs="EPSG:4326")
+    if validate:
+        log_plan_issues(plan, aircraft)
+    return plan
 
 
 # ---------------------------------------------------------------------------

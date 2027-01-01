@@ -17,8 +17,10 @@ from .isochrone import (
     plot_isochrone,
 )
 from .segments import create_flight_line_record, process_flight_phase
+from .validation import PlanIssue, validate_flight_plan
 
 __all__ = [
+    "PlanIssue",
     "compute_concentric_isochrones",
     "compute_flight_plan",
     "compute_isochrone",
@@ -32,4 +34,5 @@ __all__ = [
     "isochrone_polygon",
     "plot_isochrone",
     "process_flight_phase",
+    "validate_flight_plan",
 ]

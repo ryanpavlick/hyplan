@@ -101,7 +101,7 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "box_around_polygon_terrain",
     ),
     ".flight_line": ("FlightLine",),
-    ".flight_optimizer": ("build_graph", "greedy_optimize"),
+    ".flight_optimizer": ("Sortie", "build_graph", "greedy_optimize", "optimize_route", "plan_sorties"),
     ".flight_patterns": (
         "coordinated_line", "flight_lines_to_waypoint_path", "polygon",
         "racetrack", "rosette", "sawtooth", "spiral",
@@ -130,11 +130,11 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".pattern": ("Pattern",),
     ".planning": (
-        "compute_concentric_isochrones", "compute_flight_plan",
+        "PlanIssue", "compute_concentric_isochrones", "compute_flight_plan",
         "compute_isochrone", "compute_multi_base_isochrone",
         "compute_multi_refuel_isochrone", "compute_refuel_isochrone",
         "evaluate_target_reachability", "flag_below_min_safe_speed",
-        "isochrone_polygon", "plot_isochrone",
+        "isochrone_polygon", "plot_isochrone", "validate_flight_plan",
     ),
     ".plotting": (
         "map_airspace", "map_flight_lines", "plot_airspace_map",
@@ -239,7 +239,13 @@ if TYPE_CHECKING:
         box_around_polygon_terrain,
     )
     from .flight_line import FlightLine
-    from .flight_optimizer import build_graph, greedy_optimize
+    from .flight_optimizer import (
+        Sortie,
+        build_graph,
+        greedy_optimize,
+        optimize_route,
+        plan_sorties,
+    )
     from .flight_patterns import (
         coordinated_line,
         flight_lines_to_waypoint_path,
@@ -321,6 +327,7 @@ if TYPE_CHECKING:
     )
     from .pattern import Pattern
     from .planning import (
+        PlanIssue,
         compute_concentric_isochrones,
         compute_flight_plan,
         compute_isochrone,
@@ -331,6 +338,7 @@ if TYPE_CHECKING:
         flag_below_min_safe_speed,
         isochrone_polygon,
         plot_isochrone,
+        validate_flight_plan,
     )
     from .planning import plot_isochrone as map_isochrone
     from .plotting import (
@@ -494,12 +502,14 @@ __all__ = [
     "OceanicTrack",
     "OpenAIPClient",
     "Pattern",
+    "PlanIssue",
     "PlannedSegment",
     "ProfilingLidar",
     "RadarExclusionConflict",
     # Sensors
     "Sensor",
     "SidelookingRadar",
+    "Sortie",
     "StillAirField",
     "UAVSAR_Kaband",
     "UAVSAR_Lband",
@@ -558,6 +568,8 @@ __all__ = [
     # Plotting
     "map_flight_lines",
     "map_isochrone",
+    "optimize_route",
+    "plan_sorties",
     "plot_airspace_map",
     "plot_altitude_trajectory",
     "plot_conflict_matrix",
@@ -597,5 +609,6 @@ __all__ = [
     "to_txt",
     # Units
     "ureg",
+    "validate_flight_plan",
     "wind_field_from_plan",
 ]

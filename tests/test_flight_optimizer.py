@@ -10,11 +10,12 @@ from hyplan.airports import Airport, initialize_data
 from hyplan.exceptions import HyPlanValueError
 from hyplan.flight_line import FlightLine
 from hyplan.flight_optimizer import (
+    _CostModel,
+    _LegEnd,
     _opposite_endpoint,
-    _pattern_internal_time,
-    _transit_time,
     build_graph,
     greedy_optimize,
+    plan_sorties,
 )
 from hyplan.flight_patterns import racetrack, sawtooth, spiral
 from hyplan.pattern import Pattern
@@ -447,16 +448,19 @@ class TestPatternAtomicity:
             assert fl.site_name not in racetrack_line_ids
 
     def test_pattern_cost_uses_full_internal_time(self, b200, racetrack_pattern, airports):
-        """The graph's pattern along-edge weight equals _pattern_internal_time."""
+        """The graph's pattern along-edge weight equals the pattern's full internal time."""
         G = build_graph(b200, [racetrack_pattern], airports)
         item_keys = G.graph["item_keys"]
         _, key = item_keys[0]
         edge_weight = G[f"{key}_start"][f"{key}_end"]["weight"]
-        expected = _pattern_internal_time(b200, racetrack_pattern)
+        costs = _CostModel(b200)
+        expected = costs.internal(racetrack_pattern)
         # Weight is the full internal traversal time, not a great-circle
         # distance between entry and exit — sanity-check by confirming the
         # weight is well above the entry->exit transit estimate alone.
-        endpoint_only = _transit_time(b200, racetrack_pattern.entry_waypoint, racetrack_pattern.exit_waypoint)
+        endpoint_only = costs.transit(
+            _LegEnd(racetrack_pattern.entry_waypoint, False),
+            _LegEnd(racetrack_pattern.exit_waypoint, False))
         assert edge_weight == pytest.approx(expected)
         assert edge_weight > endpoint_only * 1.5  # internal traversal is much longer
 
@@ -1019,6 +1023,17 @@ class TestOverheadAccounting:
 # ---------------------------------------------------------------------------
 
 
+def _break_arrivals_at(monkeypatch, icao):
+    """Make every return leg to *icao* impossible to compute."""
+    arrival = _CostModel.arrival
+
+    def broken(self, wp, airport):
+        if airport.icao_code == icao:
+            raise HyPlanValueError("unflyable")
+        return arrival(self, wp, airport)
+    monkeypatch.setattr(_CostModel, "arrival", broken)
+
+
 class TestDayEndReturn:
     """The end-of-day return leg is checked against endurance, refueling
     en route when needed and recording issues when no feasible route exists."""
@@ -1081,8 +1096,23 @@ class TestDayEndReturn:
         assert any("infeasible return leg" in msg for msg in result["issues"])
         assert any("infeasible return leg" in rec.message for rec in caplog.records)
 
-    def test_missing_return_edge_records_issue(self, b200, sba_line, caplog):
-        """A return airport absent from the graph triggers a loud warning."""
+    def test_airports_missing_from_list_are_added(self, b200, sba_line):
+        result = greedy_optimize(
+            aircraft=b200,
+            flight_lines=[sba_line],
+            airports=[],
+            takeoff_airport=Airport("KSBA"),
+            return_airport=Airport("KSFO"),
+            max_endurance=4.0,
+        )
+        assert result["items_covered"] == 1
+        assert result["route"][0] == "KSBA"
+        assert result["route"][-1] == "KSFO"
+        assert result["issues"] == []
+
+    def test_missing_return_edge_records_issue(self, b200, sba_line, caplog, monkeypatch):
+        """A return leg that can't be computed triggers a loud warning."""
+        _break_arrivals_at(monkeypatch, "KSFO")
         import logging
 
         airports = [Airport("KSBA"), Airport("KBUR")]
@@ -1167,7 +1197,7 @@ class TestMultiDayContinuity:
 
 
 class TestPatternInternalTimeMatchesEngine:
-    """_pattern_internal_time mirrors compute_flight_plan's intra-pattern
+    """The cost model mirrors compute_flight_plan's intra-pattern
     direct-segment cost model for densely spaced waypoint patterns."""
 
     def test_spiral_internal_time_matches_engine(self, b200):
@@ -1182,7 +1212,316 @@ class TestPatternInternalTimeMatchesEngine:
             n_turns=1.0,
             points_per_turn=12,
         )
-        internal_hours = _pattern_internal_time(b200, sp)
+        internal_hours = _CostModel(b200).internal(sp)
         plan = compute_flight_plan(aircraft=b200, flight_sequence=[sp])
         engine_hours = plan["time_to_segment"].sum() / 60.0
         assert internal_hours == pytest.approx(engine_hours, rel=0.05)
+
+
+# ---------------------------------------------------------------------------
+# Optimizer and planner describe the same mission
+# ---------------------------------------------------------------------------
+
+
+def _parallel_lines(n, length_km=20, spacing_km=4):
+    return [
+        FlightLine.start_length_azimuth(
+            lat1=34.8 + i * spacing_km / 111.0, lon1=-119.5,
+            length=ureg.Quantity(length_km, "kilometer"), az=90,
+            altitude_msl=ureg.Quantity(20000, "feet"), site_name=f"P{i}",
+        )
+        for i in range(n)
+    ]
+
+
+def _plan_hours(plan):
+    return plan["time_to_segment"].sum() / 60.0
+
+
+WIND = {"wind_speed": ureg.Quantity(60, "knot"), "wind_direction": 270.0}
+
+
+class TestReversedLineHeadings:
+    def test_turn_between_alternating_lines_uses_flown_heading(self, b200):
+        """Flying line 0 forward then line 1 in reverse is a simple U-turn."""
+        lines = _parallel_lines(2, spacing_km=8)
+        G = build_graph(b200, lines, [Airport("KSBA")], start_offset=0, end_offset=0)
+        flown = b200.time_to_cruise(
+            lines[0].waypoint2, lines[1].reverse().waypoint1)["total_time"].m_as("hour")
+        assert G["P0_end"]["P1_end"]["weight"] == pytest.approx(flown, rel=1e-3)
+        # Meeting line 1's far end on its forward heading needs a longer loop.
+        wrong = b200.time_to_cruise(
+            lines[0].waypoint2, lines[1].waypoint2)["total_time"].m_as("hour")
+        assert flown < 0.6 * wrong
+
+    def test_greedy_not_worse_than_flying_lines_in_order(self, b200):
+        lines = _parallel_lines(8)
+        sba = Airport("KSBA")
+        result = greedy_optimize(b200, lines, [sba], sba, max_endurance=20)
+        serpentine = [fl if i % 2 == 0 else fl.reverse() for i, fl in enumerate(lines)]
+        from hyplan.planning import compute_flight_plan
+        baseline = _plan_hours(compute_flight_plan(b200, serpentine, sba, sba))
+        assert _plan_hours(plan_sorties(b200, result)[0]) <= baseline * 1.001
+
+
+class TestSorties:
+    """Each sortie replans to the time the optimizer budgeted for it."""
+
+    @staticmethod
+    def _check(b200, result, overhead=0.25):
+        plans = plan_sorties(b200, result)
+        assert len(plans) == len(result["sorties"])
+        for sortie, plan in zip(result["sorties"], plans, strict=True):
+            assert _plan_hours(plan) == pytest.approx(sortie.estimated_time - overhead, rel=1e-3)
+            assert set(plan["day"]) == {sortie.day}
+            assert set(plan["sortie"]) == {sortie.number}
+        flown = [item for s in result["sorties"] if not s.is_ferry for item in s.flight_sequence]
+        assert flown == result["flight_sequence"]
+        ground = result["refuel_time"] * len(result["refuel_stops"])
+        assert sum(s.estimated_time for s in result["sorties"]) + ground == pytest.approx(
+            result["total_time"])
+        return plans
+
+    def test_multi_day_gives_one_sortie_per_day(self, b200):
+        sba = Airport("KSBA")
+        result = greedy_optimize(
+            b200, _parallel_lines(12, 80), [sba], sba,
+            max_endurance=3, max_daily_flight_time=3, max_days=5)
+        assert result["items_covered"] == 12
+        assert [s.day for s in result["sorties"]] == list(range(1, result["days_used"] + 1))
+        assert result["days_used"] > 1
+        for plan in self._check(b200, result):
+            assert _plan_hours(plan) <= 3.0
+            assert plan.iloc[0]["segment_type"] == "takeoff"
+
+    def test_refuel_stop_splits_sorties(self, b200):
+        airports = [Airport("KSBA"), Airport("KBUR")]
+        result = greedy_optimize(
+            b200, _parallel_lines(10, 80), airports, airports[0],
+            max_endurance=2.5, max_daily_flight_time=12)
+        sorties = result["sorties"]
+        assert result["refuel_stops"]
+        assert len(sorties) == len(result["refuel_stops"]) + 1
+        assert {s.day for s in sorties} == {1}
+        for before, after, stop in zip(sorties, sorties[1:], result["refuel_stops"], strict=False):
+            assert before.return_airport.icao_code == stop == after.takeoff_airport.icao_code
+        self._check(b200, result)
+
+    @pytest.mark.parametrize("offsets", [(5, 1), (0, 0)])
+    @pytest.mark.parametrize("wind", ["none", "constant", "field"])
+    def test_estimate_matches_plan_for_mixed_items(
+            self, b200, racetrack_pattern, offsets, wind):
+        from hyplan.winds import ConstantWindField
+
+        items = [
+            racetrack_pattern,
+            spiral(
+                center=(34.9, -119.9), heading=0.0,
+                altitude_start=ureg.Quantity(3000, "meter"),
+                altitude_end=ureg.Quantity(5000, "meter"),
+                radius=ureg.Quantity(3, "kilometer"), n_turns=1.0),
+            Waypoint(34.7, -119.2, 45.0, ureg.Quantity(5000, "meter"), name="HOLD",
+                     speed=ureg.Quantity(180, "knot"), delay=ureg.Quantity(10, "minute")),
+            *_parallel_lines(2),
+        ]
+        kwargs = {
+            "none": {},
+            "constant": WIND,
+            "field": {"wind_source": ConstantWindField(
+                WIND["wind_speed"], WIND["wind_direction"])},
+        }[wind]
+        sba = Airport("KSBA")
+        result = greedy_optimize(
+            b200, items, [sba], sba, max_endurance=20,
+            start_offset=offsets[0], end_offset=offsets[1], **kwargs)
+        assert result["items_covered"] == len(items)
+        self._check(b200, result)
+
+    def test_ferry_sortie_climbs_to_cruise(self, b200):
+        airports = [Airport("KSBA"), Airport("KMRY"), Airport("KSFO")]
+        line = FlightLine.start_length_azimuth(
+            lat1=34.45, lon1=-119.8, length=ureg.Quantity(10, "kilometer"), az=90,
+            altitude_msl=ureg.Quantity(20000, "feet"), site_name="SBA_LINE")
+        result = greedy_optimize(
+            b200, [line], airports, airports[0], airports[2],
+            max_endurance=1.4, max_daily_flight_time=8.0)
+        ferry = result["sorties"][-1]
+        assert ferry.is_ferry
+        assert ferry.return_airport.icao_code == "KSFO"
+        assert line not in ferry.flight_sequence
+        plans = self._check(b200, result)
+        assert plans[-1]["end_altitude"].max() > 10000
+
+    def test_unreachable_return_leaves_sortie_open(self, b200, monkeypatch):
+        _break_arrivals_at(monkeypatch, "KSFO")
+        sba = Airport("KSBA")
+        result = greedy_optimize(b200, _parallel_lines(1), [sba], sba, Airport("KSFO"))
+        assert result["sorties"][-1].return_airport is None
+        assert len(plan_sorties(b200, result)) == 1
+
+    def test_scheduling_stops_when_a_day_never_lands(self, b200, monkeypatch):
+        """The next day can't start from a flight line."""
+        _break_arrivals_at(monkeypatch, "KSFO")
+        sba = Airport("KSBA")
+        result = greedy_optimize(
+            b200, _parallel_lines(12, 80), [sba], sba, Airport("KSFO"),
+            max_endurance=2.5, max_daily_flight_time=2.5)
+        assert result["days_used"] == 1
+        assert 0 < result["items_covered"] < 12
+        assert result["sorties"][-1].return_airport is None
+        assert any("no return edge" in m for m in result["issues"])
+
+    def test_plan_sorties_can_switch_wind_type(self, b200):
+        from hyplan.planning import compute_flight_plan
+        from hyplan.winds import ConstantWindField
+
+        sba = Airport("KSBA")
+        field = {"wind_source": ConstantWindField(WIND["wind_speed"], WIND["wind_direction"])}
+        lines = _parallel_lines(2)
+        for used, new in ((WIND, field), (field, WIND), ({}, WIND)):
+            result = greedy_optimize(b200, lines, [sba], sba, **used)
+            [sortie] = result["sorties"]
+            [plan] = plan_sorties(b200, result, **new)
+            expected = compute_flight_plan(b200, sortie.flight_sequence, sba, sba, **WIND)
+            assert _plan_hours(plan) == pytest.approx(_plan_hours(expected))
+
+    @pytest.mark.parametrize("delay, hours", [(None, 0.0), (30, 0.5)])
+    def test_pattern_with_one_waypoint(self, b200, delay, hours):
+        point = Waypoint(
+            34.8, -119.5, 90.0, ureg.Quantity(5000, "meter"), segment_type="pattern",
+            delay=None if delay is None else ureg.Quantity(delay, "minute"))
+        item = Pattern(kind="polygon", name="ONE", params={}, waypoints=[point])
+        sba = Airport("KSBA")
+        result = greedy_optimize(b200, [item], [sba], sba)
+        assert result["items_covered"] == 1
+        assert result["graph"]["ONE_start"]["ONE_end"]["weight"] == pytest.approx(hours)
+        self._check(b200, result)
+
+    def test_no_items_flown_gives_no_sorties(self, b200):
+        sba = Airport("KSBA")
+        result = greedy_optimize(b200, _parallel_lines(2), [sba], sba, max_endurance=0.1)
+        assert result["sorties"] == []
+        assert plan_sorties(b200, result) == []
+
+    def test_takeoff_times_follow_days_and_refuels(self, b200):
+        """Each sortie samples the wind at its own takeoff time."""
+        import datetime
+
+        from hyplan.winds import ConstantWindField
+
+        class RecordingWind(ConstantWindField):
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.times = []
+
+            def wind_at(self, lat, lon, altitude, time):
+                self.times.append(time)
+                return super().wind_at(lat, lon, altitude, time)
+
+        wind = RecordingWind(ureg.Quantity(10, "knot"), 270.0)
+        airports = [Airport("KSBA"), Airport("KBUR")]
+        start = datetime.datetime(2026, 6, 1, 16, tzinfo=datetime.timezone.utc)
+        result = greedy_optimize(
+            b200, _parallel_lines(18, 80), airports, airports[0],
+            max_endurance=2.5, max_daily_flight_time=5.5, max_days=3,
+            wind_source=wind, takeoff_time=start)
+        sorties = result["sorties"]
+        assert {s.day for s in sorties} == {1, 2}
+        assert len(sorties) > 2
+
+        # Time of the first wind query of each sortie.
+        firsts = []
+        for n in range(1, len(sorties) + 1):
+            wind.times.clear()
+            plan_sorties(b200, {**result, "sorties": sorties[:n - 1]})
+            seen = len(wind.times)
+            wind.times.clear()
+            plan_sorties(b200, {**result, "sorties": sorties[:n]})
+            firsts.append(wind.times[seen])
+        for (prev, t0), (cur, t1) in itertools.pairwise(zip(sorties, firsts, strict=True)):
+            if cur.day == prev.day:
+                # Landed, then refueled.
+                assert (t1 - t0).total_seconds() / 3600 == pytest.approx(
+                    prev.estimated_time + 0.5, rel=1e-2)
+            else:
+                assert t1 == start + datetime.timedelta(days=cur.day - 1)
+
+    def test_daily_limit_counts_the_real_way_home(self, b200):
+        """A closer airport must not hide the longer flight back to base."""
+        sfo = Airport("KSFO")
+        result = greedy_optimize(
+            b200, _parallel_lines(6, 60), [Airport("KBUR"), sfo], sfo, sfo,
+            max_endurance=4, max_daily_flight_time=3.4, max_days=6)
+        assert result["items_covered"] > 0
+        assert max(result["daily_times"]) <= 3.4
+        assert result["issues"] == []
+
+    def test_daily_limit_allows_a_refuel_on_the_way_home(self, b200):
+        sba, mry, sfo = Airport("KSBA"), Airport("KMRY"), Airport("KSFO")
+        line = FlightLine.start_length_azimuth(
+            lat1=34.45, lon1=-119.8, length=ureg.Quantity(10, "kilometer"), az=90,
+            altitude_msl=ureg.Quantity(20000, "feet"), site_name="SBA_LINE")
+        args = {"max_endurance": 1.4, "max_days": 1}
+        needed = greedy_optimize(
+            b200, [line], [sba, mry, sfo], sba, sfo, max_daily_flight_time=8, **args)["daily_times"][0]
+        fits = greedy_optimize(
+            b200, [line], [sba, mry, sfo], sba, sfo, max_daily_flight_time=needed + 0.01, **args)
+        assert fits["items_covered"] == 1
+        too_short = greedy_optimize(
+            b200, [line], [sba, mry, sfo], sba, sfo, max_daily_flight_time=needed - 0.01, **args)
+        assert too_short["items_covered"] == 0
+
+    def test_defaults_fly_everything_over_several_days(self, b200):
+        """By default: 8-hour days, refueling, and as many days as needed."""
+        sba = Airport("KSBA")
+        result = greedy_optimize(b200, _parallel_lines(40, 80), [sba], sba)
+        assert result["items_covered"] == 40
+        assert result["issues"] == []
+        assert result["days_used"] > 1
+        assert max(result["daily_times"]) <= 8.0
+        endurance = b200.endurance.m_as("hour")
+        assert all(s.estimated_time <= endurance for s in result["sorties"])
+
+    def test_default_day_allows_a_full_tank(self, b200):
+        """Aircraft with more than 8 h endurance aren't cut short."""
+        sba = Airport("KSBA")
+        result = greedy_optimize(
+            b200, _parallel_lines(40, 80), [sba], sba, max_endurance=10)
+        assert max(result["daily_times"]) > 8.0
+
+    def test_skipped_items_are_reported(self, b200, caplog):
+        sba = Airport("KSBA")
+        lines = _parallel_lines(12, 80)
+        with caplog.at_level("WARNING", logger="hyplan.flight_optimizer"):
+            capped = greedy_optimize(
+                b200, lines, [sba], sba, max_endurance=3, max_daily_flight_time=3, max_days=1)
+        [message] = capped["issues"]
+        assert "max_days (1)" in message
+        assert all(key in message for key in capped["items_skipped"])
+        assert message in caplog.text
+        [message] = greedy_optimize(b200, lines[:1], [sba], sba, max_endurance=0.1)["issues"]
+        assert "max_endurance (0.10h)" in message
+
+    def test_plan_sorties_logs_validation_issues(self, b200, caplog):
+        sba = Airport("KSBA")
+        high = FlightLine.start_length_azimuth(
+            lat1=34.8, lon1=-119.5, length=ureg.Quantity(20, "kilometer"), az=90,
+            altitude_msl=ureg.Quantity(45000, "feet"), site_name="HIGH")
+        result = greedy_optimize(b200, [high], [sba], sba)
+        assert result["items_covered"] == 1
+        with caplog.at_level("WARNING", logger="hyplan.planning"):
+            plan_sorties(b200, result, validate=False)
+            assert "service ceiling" not in caplog.text
+            plan_sorties(b200, result)
+        assert "Day 1, sortie 1" in caplog.text
+        assert "service ceiling" in caplog.text
+
+    def test_skipped_items_keep_input_order(self, b200):
+        sba = Airport("KSBA")
+        result = greedy_optimize(b200, _parallel_lines(8), [sba], sba, max_endurance=0.1)
+        assert result["items_skipped"] == [f"P{i}" for i in range(8)]
+
+    def test_wind_arguments_are_validated(self, b200):
+        with pytest.raises(HyPlanValueError, match="wind_direction"):
+            build_graph(b200, _parallel_lines(1), [Airport("KSBA")],
+                        wind_speed=ureg.Quantity(20, "knot"))
