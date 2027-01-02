@@ -90,7 +90,7 @@ HyPlan keeps the core install lightweight and gates niche features behind option
 | `planned` | `openpyxl`, `pdfplumber` | Parsing Green Card mission data cards (XLSX or PDF) and KML route files (used by the ER-2 calibration / planned-vs-flown workflow) |
 | `planner` | `anywidget` and the packages for its files | `Planner`, the flight planner inside a notebook |
 | `briefing` | `python-pptx`, `python-docx` | PowerPoint and Word briefings |
-| `routing` | `ortools>=9.10` | `optimize_route`, which searches for shorter multi-flight schedules than `greedy_optimize` |
+| `routing` | `ortools>=9.10` | `optimize_route`, which searches for shorter multi-flight schedules than `greedy_optimize`; also used by `optimize_flight_box` |
 | `sun` | `sunposition` | Standalone sun-position cross-checks in the `glint_analysis` and `validation` notebooks (independent of `hyplan.sun`) |
 | `secrets` | `python-dotenv` | Loading API keys/tokens from `.env` files in tutorial notebooks |
 | `dev` | `pytest`, `pytest-cov`, `ruff`, `mypy` | Test, lint, and type-check toolchain matching CI |

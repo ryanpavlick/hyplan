@@ -28,6 +28,9 @@
   days.  It returns the same result as `greedy_optimize`, and never a worse
   schedule.  Needs the new `routing` extra
   (`pip install hyplan[routing]`).
+- `optimize_flight_box` covers an area with flight lines in the direction
+  that takes the least flight time, counting turns, wind and transit.  It
+  schedules with OR-Tools if installed, and greedily otherwise.
 - `FlightBuilder` builds a flight from maneuvers (`takeoff`, `turn`, `fly`,
   `climb`, `cruise_climb_to`, `spiral`, `hold`, `land` and others), tracking
   position, heading, altitude and wind, and works out the waypoints.
